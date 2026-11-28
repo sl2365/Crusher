@@ -112,9 +112,10 @@ private:
                 return;
             lastWheelDirection = direction;
             lastWheelTimeMs = now;
-            const int current = juce::jmax(0, getSelectedItemIndex());
-            const int next = juce::jlimit(
-                0, getNumItems() - 1, current + direction);
+            const int current = getSelectedItemIndex();
+            const int next = current < 0
+                ? (direction > 0 ? 0 : getNumItems() - 1)
+                : juce::jlimit(0, getNumItems() - 1, current + direction);
             if (next != getSelectedItemIndex())
                 setSelectedItemIndex(next, juce::sendNotificationSync);
         }

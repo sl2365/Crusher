@@ -1,5 +1,10 @@
 # Crusher Changelog
 
+## v1.46.3 — Sequencer dropdown wheel scrolling (2026-11-28)
+
+- Use the existing shared stepped dropdown wheel handler for WAVEFORM, USER and DIRECTION, with a 100 ms same-direction guard and immediate direction changes. From an empty selection, scrolling down chooses the first item and scrolling up chooses the last.
+- Retain the selected waveform after applying it; retain the selected user sequence by name when rebuilding its list, without reloading it. No DSP or parameter changes. Windows build and PHI interaction verification pending.
+
 ## v1.46.2 — 75% GUI zoom resize limits (2026-11-27)
 
 - Fixed stale minimum expanded editor height (414 px rather than approximately 398 px at 75%). Derive the minimum and maximum dimensions from the current collapsed or expanded design dimensions and the supported 75–300% scale range; allow integer-pixel rounding at the lower boundary. Apply the same limits when creating the editor or toggling the sequencer.

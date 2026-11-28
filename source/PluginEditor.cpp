@@ -1843,7 +1843,6 @@ public:
             if (selected >= 0)
                 grid.applyWaveform(
                     static_cast<crusher::sequencer::Waveform>(selected));
-            waveformBox.setSelectedId(0, juce::dontSendNotification);
         };
 
         directionBox.addItemList(
@@ -2547,7 +2546,9 @@ private:
 
     void refreshUserSequences()
     {
-        const auto selectedText = userSequenceBox.getText();
+        const int previousIndex = userSequenceBox.getSelectedItemIndex();
+        const auto selectedText = previousIndex >= 0
+            ? userSequenceBox.getItemText(previousIndex) : juce::String();
         userSequenceFiles.clear();
         const auto directory = CrusherAudioProcessor::getSequencesDirectory();
         directory.createDirectory();
@@ -2564,8 +2565,13 @@ private:
             userSequenceBox.addItem(
                 userSequenceFiles[index].getFileNameWithoutExtension(),
                 index + 1);
-        userSequenceBox.setTextWhenNothingSelected(
-            selectedText.isNotEmpty() ? selectedText : "USER");
+        userSequenceBox.setTextWhenNothingSelected("USER");
+        for (int index = 0; index < userSequenceBox.getNumItems(); ++index)
+            if (userSequenceBox.getItemText(index) == selectedText)
+            {
+                userSequenceBox.setSelectedItemIndex(index, juce::dontSendNotification);
+                break;
+            }
     }
 
     void loadSelectedUserSequence()
@@ -2667,9 +2673,9 @@ private:
     juce::ToggleButton animateButton;
     juce::ToggleButton gateModeButton;
     juce::ToggleButton rangeLinkButton;
-    juce::ComboBox waveformBox;
-    juce::ComboBox userSequenceBox;
-    juce::ComboBox directionBox;
+    SteppedComboBox waveformBox;
+    SteppedComboBox userSequenceBox;
+    SteppedComboBox directionBox;
     juce::ToggleButton nudgeLeft;
     juce::ToggleButton nudgeRight;
     juce::ToggleButton gateNudgeLeft;
@@ -4064,7 +4070,7 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
     content.addAndMakeVisible(logoHitTarget);
     zoomMenuLookAndFeel.setColour(juce::PopupMenu::headerTextColourId, juce::Colours::white);
 
-    versionLabel.setText("v1.46.2", juce::dontSendNotification);
+    versionLabel.setText("v1.46.3", juce::dontSendNotification);
     versionLabel.setJustificationType(juce::Justification::centred);
     versionLabel.setColour(juce::Label::textColourId, knobIndicatorColour);
     versionLabel.setFont(juce::Font(juce::FontOptions(8.5f,
