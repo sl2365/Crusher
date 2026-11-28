@@ -799,17 +799,6 @@ public:
             editingGateRow = false;
         }
 
-        void applyWaveform(crusher::sequencer::Waveform waveform)
-        {
-            const bool isBipolar = polarityMode == 1;
-            const auto values = crusher::sequencer::makeWaveform(
-                waveform, isBipolar);
-            for (int step = 0; step < crusher::sequencer::stepCount; ++step)
-                setParameterActualValue(steps[static_cast<size_t>(step)],
-                                        values[static_cast<size_t>(step)]);
-            repaint();
-        }
-
         void nudge(int direction)
         {
             std::array<float, crusher::sequencer::stepCount> values {};
@@ -1676,6 +1665,19 @@ public:
         for (auto* component : components)
             addAndMakeVisible(component);
 
+        colourLockButton.setName("Colour Lock");
+        colourLockButton.getProperties().set("mixLockIcon", true);
+        colourLockButton.getProperties().set("activeColour", knobIndicatorColour.toString());
+        colourLockButton.setTooltip("Save the current HSL colour as default, or unlock to use preset colours.");
+        colourLockButton.setClickingTogglesState(false);
+        colourLockButton.onClick = [this]
+        {
+            const bool saved = processor.toggleSequencerColourLock();
+            colourLockButton.setToggleState(processor.isSequencerColourLocked(), juce::dontSendNotification);
+            if (!saved && showHelp) showHelp("COLOUR LOCK | Could not save the default colour.");
+        };
+        addAndMakeVisible(colourLockButton);
+
         hostSync.setButtonText("HOST SYNC");
         enabledButton.setButtonText("ON");
         bipolarButton.setButtonText("UNIPOLAR +");
@@ -1841,8 +1843,8 @@ public:
         {
             const int selected = waveformBox.getSelectedItemIndex();
             if (selected >= 0)
-                grid.applyWaveform(
-                    static_cast<crusher::sequencer::Waveform>(selected));
+                processor.selectWaveform(selected);
+            syncSequenceSelectors();
         };
 
         directionBox.addItemList(
@@ -1862,6 +1864,8 @@ public:
         directionAttachment = std::make_unique<
             juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
                 processor.parameters, "sequencerDirection", directionBox);
+        waveformBox.getProperties().set("midiLearnId", "sequencerWaveformAction");
+        userSequenceBox.getProperties().set("midiLearnId", "sequencerUserWaveformAction");
         directionBox.getProperties().set("midiLearnId", "sequencerDirection");
         hostSyncAttachment = std::make_unique<
             juce::AudioProcessorValueTreeState::ButtonAttachment>(
@@ -2155,6 +2159,8 @@ public:
             syncPolarityFromParameters();
         if (! updatingGateModeParameter)
             syncGateModeFromParameter();
+        syncSequenceSelectors();
+        colourLockButton.setToggleState(processor.isSequencerColourLocked(), juce::dontSendNotification);
         grid.repaint();
         targets.repaint();
         updateAnimatedControls();
@@ -2236,6 +2242,7 @@ public:
         colourSlider.setBounds(781, 29, 30, 30);
         saturationSlider.setBounds(819, 29, 30, 30);
         luminanceSlider.setBounds(857, 29, 30, 30);
+        colourLockButton.setBounds(885, 10, 14, 14);
         enabledButton.setBounds(20, 88, 34, 24);
         bipolarButton.setBounds(56, 88, 84, 24);
         attackLabel.setBounds(16, 118, 68, 13);
@@ -2487,6 +2494,7 @@ private:
 
     void updateAccent()
     {
+        colourLockButton.setToggleState(processor.isSequencerColourLocked(), juce::dontSendNotification);
         // Target labels and the three colour controls must remain readable.
         // LUM deliberately affects only the step display.
         accent = juce::Colour::fromHSV(
@@ -2544,70 +2552,41 @@ private:
         update(longGateSlider, "sequencerGateLongLength");
     }
 
+    void syncSequenceSelectors(bool force = false)
+    {
+        const auto revision = processor.getSequenceSelectionRevision();
+        if (!force && sequenceSelectionRevision == revision) return;
+        sequenceSelectionRevision = revision;
+        const auto& files = processor.getUserSequenceFiles();
+        if (userSequenceFiles != files)
+        {
+            userSequenceFiles = files;
+            userSequenceBox.clear(juce::dontSendNotification);
+            for (int index = 0; index < userSequenceFiles.size(); ++index)
+                userSequenceBox.addItem(userSequenceFiles[index].getFileNameWithoutExtension(), index + 1);
+            userSequenceBox.setTextWhenNothingSelected("USER");
+        }
+        const int waveform = processor.getSelectedWaveform();
+        if (waveformBox.getSelectedItemIndex() != waveform)
+            waveformBox.setSelectedItemIndex(waveform, juce::dontSendNotification);
+        int userIndex = -1;
+        const auto selected = processor.getSelectedUserSequence();
+        for (int i = 0; i < userSequenceFiles.size(); ++i)
+            if (userSequenceFiles[i].getFullPathName() == selected) { userIndex = i; break; }
+        if (userSequenceBox.getSelectedItemIndex() != userIndex)
+            userSequenceBox.setSelectedItemIndex(userIndex, juce::dontSendNotification);
+    }
+
     void refreshUserSequences()
     {
-        const int previousIndex = userSequenceBox.getSelectedItemIndex();
-        const auto selectedText = previousIndex >= 0
-            ? userSequenceBox.getItemText(previousIndex) : juce::String();
-        userSequenceFiles.clear();
-        const auto directory = CrusherAudioProcessor::getSequencesDirectory();
-        directory.createDirectory();
-        directory.findChildFiles(userSequenceFiles, juce::File::findFiles,
-                                 false, "*.crusherseq");
-        std::sort(userSequenceFiles.begin(), userSequenceFiles.end(),
-            [](const juce::File& left, const juce::File& right)
-            {
-                return left.getFileNameWithoutExtension().compareNatural(
-                           right.getFileNameWithoutExtension(), true) < 0;
-            });
-        userSequenceBox.clear(juce::dontSendNotification);
-        for (int index = 0; index < userSequenceFiles.size(); ++index)
-            userSequenceBox.addItem(
-                userSequenceFiles[index].getFileNameWithoutExtension(),
-                index + 1);
-        userSequenceBox.setTextWhenNothingSelected("USER");
-        for (int index = 0; index < userSequenceBox.getNumItems(); ++index)
-            if (userSequenceBox.getItemText(index) == selectedText)
-            {
-                userSequenceBox.setSelectedItemIndex(index, juce::dontSendNotification);
-                break;
-            }
+        processor.refreshUserSequences();
+        syncSequenceSelectors(true);
     }
 
     void loadSelectedUserSequence()
     {
-        const int index = userSequenceBox.getSelectedId() - 1;
-        if (! juce::isPositiveAndBelow(index, userSequenceFiles.size()))
-            return;
-        const auto xml = juce::XmlDocument::parse(userSequenceFiles[index]);
-        if (xml == nullptr || ! xml->hasTagName("CrusherSequence"))
-            return;
-        if (xml->hasAttribute("gateShort"))
-            shortGateSlider.setValue(
-                xml->getDoubleAttribute("gateShort", 0.50),
-                juce::sendNotificationSync);
-        if (xml->hasAttribute("gateLong"))
-            longGateSlider.setValue(
-                xml->getDoubleAttribute("gateLong", 0.90),
-                juce::sendNotificationSync);
-        for (auto* stepElement : xml->getChildWithTagNameIterator("Step"))
-        {
-            const int step = stepElement->getIntAttribute("index", -1);
-            if (! juce::isPositiveAndBelow(step,
-                                           crusher::sequencer::stepCount))
-                continue;
-            setParameterActualValue(processor.parameters.getParameter(
-                crusher::sequencer::stepParameterId(step)),
-                static_cast<float>(stepElement->getDoubleAttribute("value", 1.0)));
-            if (stepElement->hasAttribute("gate"))
-                setParameterActualValue(processor.parameters.getParameter(
-                    crusher::sequencer::gateStepParameterId(step)),
-                    static_cast<float>(stepElement->getDoubleAttribute(
-                        "gate", static_cast<double>(
-                            static_cast<int>(
-                                crusher::sequencer::GateStepMode::rest)))));
-        }
-        grid.repaint();
+        processor.selectUserSequence(userSequenceBox.getSelectedItemIndex());
+        syncSequenceSelectors(true);
     }
 
     void saveUserSequence()
@@ -2673,6 +2652,7 @@ private:
     juce::ToggleButton animateButton;
     juce::ToggleButton gateModeButton;
     juce::ToggleButton rangeLinkButton;
+    juce::ToggleButton colourLockButton;
     SteppedComboBox waveformBox;
     SteppedComboBox userSequenceBox;
     SteppedComboBox directionBox;
@@ -2712,6 +2692,7 @@ private:
         moveAttachment, colourAttachment, saturationAttachment,
         luminanceAttachment, shortGateAttachment, longGateAttachment;
     juce::Array<juce::File> userSequenceFiles;
+    std::uint32_t sequenceSelectionRevision = 0;
     std::unique_ptr<juce::FileChooser> sequenceFileChooser;
     juce::Colour accent { 0xff34d6c6 };
     int linkedRangeLength = crusher::sequencer::stepCount - 1;
@@ -3345,7 +3326,7 @@ void CrusherAudioProcessorEditor::LookAndFeel::getIdealPopupMenuSectionHeaderSiz
 {
     if (isZoomMenu)
     {
-        width = 100;
+        width = 75;
         height = 18;
         return;
     }
@@ -3918,7 +3899,7 @@ public:
         const auto add = [&](juce::Component& component, const juce::String& id, juce::Rectangle<int> local, bool circle)
         {
             if (id.isEmpty() || !component.isShowing() || !component.isEnabled()
-                || editor.processor.parameters.getParameter(id) == nullptr) return;
+                || !editor.processor.isMidiLearnTarget(id)) return;
             auto b = getLocalArea(&component, local).toFloat();
             if (b.isEmpty()) return;
             for (auto& t : next)
@@ -3977,7 +3958,10 @@ public:
         {
             editor.processor.armMidiLearn(id);
             const auto* parameter = editor.processor.parameters.getParameter(id);
-            editor.information.setText("MIDI LEARN | Move a MIDI controller for " + (parameter != nullptr ? parameter->getName(64) : id) + ".", juce::dontSendNotification);
+            const auto targetName = parameter != nullptr ? parameter->getName(64)
+                : id == "sequencerWaveformAction" ? juce::String("WAVEFORM")
+                : id == "sequencerUserWaveformAction" ? juce::String("USER") : id;
+            editor.information.setText("MIDI LEARN | Move a MIDI controller for " + targetName + ".", juce::dontSendNotification);
         }
         refresh();
     }
@@ -4070,7 +4054,7 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
     content.addAndMakeVisible(logoHitTarget);
     zoomMenuLookAndFeel.setColour(juce::PopupMenu::headerTextColourId, juce::Colours::white);
 
-    versionLabel.setText("v1.46.3", juce::dontSendNotification);
+    versionLabel.setText("v1.47.0", juce::dontSendNotification);
     versionLabel.setJustificationType(juce::Justification::centred);
     versionLabel.setColour(juce::Label::textColourId, knobIndicatorColour);
     versionLabel.setFont(juce::Font(juce::FontOptions(8.5f,
@@ -4820,9 +4804,9 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
     updatePresetBrowserVisibility();
     setResizable(true, true);
     updateEditorResizeLimits();
-    const float scale = static_cast<float>(storedSettings.scalePercent) * 0.01f;
-    setSize(juce::roundToInt(static_cast<float>(designWidth) * scale),
-            juce::roundToInt(static_cast<float>(activeDesignHeight()) * scale));
+    setZoomPercent(processor.getEditorZoomPercent());
+    lastZoomTrackedWidth = getWidth();
+    zoomTrackingReady = true;
     observedEditorWidth = getWidth();
     observedThemeValue = themeDial->slider.getValue();
     saveInterfaceSettings();
@@ -4898,6 +4882,17 @@ juce::Rectangle<float> CrusherAudioProcessorEditor::renderedLogoBounds() const
                    juce::Rectangle<float>(22.0f, 5.0f, 280.0f, 43.0f));
 }
 
+void CrusherAudioProcessorEditor::setZoomPercent(int percent)
+{
+    // Suppress resize tracking during programmatic application of instance state.
+    const juce::ScopedValueSetter<bool> guard(zoomTrackingReady, false);
+    processor.setEditorZoomPercent(percent);
+    const float scale = processor.getEditorZoomPercent() * 0.01f;
+    setSize(juce::roundToInt(designWidth * scale),
+            juce::roundToInt(activeDesignHeight() * scale));
+    lastZoomTrackedWidth = getWidth();
+}
+
 void CrusherAudioProcessorEditor::showZoomMenu()
 {
     if (logoHitTarget.getBounds().isEmpty() || zoomMenuOpen)
@@ -4915,13 +4910,15 @@ void CrusherAudioProcessorEditor::showZoomMenu()
                                225, 250, 275, 300 })
         menu.addItem(percent, juce::String(percent) + "%", true,
                      currentPercent == percent);
+    menu.addSeparator();
+    menu.addItem(1001, "Set as Default");
     // Anchor the popup to the rendered logo's bottom-left corner,
     // at any supported zoom.
     menu.showMenuAsync(juce::PopupMenu::Options()
                            .withTargetComponent(&logoHitTarget)
                            .withTargetScreenArea({ logoScreenBounds.getX(),
                                                    logoScreenBounds.getBottom(), 1, 1 })
-                           .withMinimumWidth(104)
+                           .withMinimumWidth(75)
                            .withMaximumNumColumns(1)
                            .withStandardItemHeight(19)
                            .withPreferredPopupDirection(
@@ -4932,14 +4929,10 @@ void CrusherAudioProcessorEditor::showZoomMenu()
             if (safeThis == nullptr)
                 return;
             safeThis->zoomMenuOpen = false;
-            if (selected < 75 || selected > 300)
-                return;
-            const float scale = static_cast<float>(selected) * 0.01f;
-            safeThis->setSize(
-                juce::roundToInt(static_cast<float>(designWidth) * scale),
-                juce::roundToInt(static_cast<float>(
-                    safeThis->activeDesignHeight()) * scale));
-            safeThis->saveInterfaceSettings();
+            if (selected >= 75 && selected <= 300)
+                safeThis->setZoomPercent(selected);
+            else if (selected == 1001)
+                safeThis->saveInterfaceSettings(true);
         });
 }
 
@@ -6642,6 +6635,11 @@ void CrusherAudioProcessorEditor::paint(juce::Graphics& g)
 
 void CrusherAudioProcessorEditor::resized()
 {
+    if (zoomTrackingReady && getWidth() != lastZoomTrackedWidth)
+    {
+        lastZoomTrackedWidth = getWidth();
+        processor.setEditorZoomPercent(juce::roundToInt(100.0f * getWidth() / designWidth));
+    }
     const int designHeight = activeDesignHeight();
     content.setTransform(juce::AffineTransform());
     content.setBounds(0, 0, designWidth, designHeight);
@@ -6965,6 +6963,7 @@ void CrusherAudioProcessorEditor::resized()
                 + juce::String(getHeight()) + " px",
             juce::dontSendNotification);
     }
+    observedEditorWidth = getWidth();
 }
 
 void CrusherAudioProcessorEditor::timerCallback()
@@ -7026,13 +7025,14 @@ void CrusherAudioProcessorEditor::timerCallback()
             updatePresetNavigationDisplay();
     }
 
-    const int currentWidth = getWidth();
+    // DAW state can be restored while this editor is already open.
+    const int currentZoom = juce::roundToInt(100.0f * getWidth() / designWidth);
+    if (processor.getEditorZoomPercent() != currentZoom)
+        setZoomPercent(processor.getEditorZoomPercent());
     const double currentTheme = themeDial != nullptr
         ? themeDial->slider.getValue() : 100.0;
-    if (currentWidth != observedEditorWidth
-        || std::abs(currentTheme - observedThemeValue) > 0.0001)
+    if (std::abs(currentTheme - observedThemeValue) > 0.0001)
     {
-        observedEditorWidth = currentWidth;
         observedThemeValue = currentTheme;
         stableSettingsTicks = 0;
         settingsDirty = true;
@@ -7045,14 +7045,14 @@ void CrusherAudioProcessorEditor::timerCallback()
     }
 }
 
-void CrusherAudioProcessorEditor::saveInterfaceSettings() const
+void CrusherAudioProcessorEditor::saveInterfaceSettings(bool setZoomDefault) const
 {
     const auto directory = CrusherAudioProcessor::getSettingsDirectory();
     if (! directory.isDirectory() && directory.createDirectory().failed())
         return;
-    const int scalePercent = juce::jlimit(
-        75, 300, juce::roundToInt(100.0f * static_cast<float>(getWidth())
-                                  / static_cast<float>(designWidth)));
+    // Ordinary preference writes preserve the existing global default zoom.
+    const int scalePercent = setZoomDefault ? processor.getEditorZoomPercent()
+                                           : loadInterfaceSettings().scalePercent;
     const double themePercent = themeDial != nullptr
         ? juce::jlimit(0.0, 100.0, themeDial->slider.getValue()) : 100.0;
     juce::String text;

@@ -1,5 +1,12 @@
 # Crusher Changelog
 
+## v1.47.0 — Instance zoom, sequencer colour lock and waveform MIDI Learn (2026-11-28)
+
+- Ported the Transform v1.43.25 behaviour: compact 75 px minimum-width zoom menu with 19 px rows, instance zoom saved in DAW state, and an explicit Set as Default action. Ordinary resizing no longer changes global default zoom.
+- Added the matching yellow/grey colour padlock immediately to the right of LUM, at the Transform reference coordinates. Store default HSL separately from effect presets; preserve actual colour and explicit unlock state in DAW state.
+- Added processor-side MIDI Learn actions for WAVEFORM and USER, shared with the GUI selection handlers. Safe empty lists, naturally sorted dynamic user lists, repeated-selection suppression, message-thread sequence loading and host notifications, and rectangular overlays with existing bottom-centred badges. Shared stepped wheel handler unchanged.
+- No new host parameters or preset schema changes. DSP and Resources unchanged. Source-level checks passed; Windows build and DAW interaction testing pending.
+
 ## v1.46.3 — Sequencer dropdown wheel scrolling (2026-11-28)
 
 - Use the existing shared stepped dropdown wheel handler for WAVEFORM, USER and DIRECTION, with a 100 ms same-direction guard and immediate direction changes. From an empty selection, scrolling down chooses the first item and scrolling up chooses the last.

@@ -101,11 +101,14 @@ All five new controls are saved, automated and available to the existing sequenc
 
 - Middle-click a rotary or slider (including individual sequencer target depths) to restore its factory Init value. Left-button double-click restores the current saved preset/state value, falling back to Init if unavailable. THEME is a GUI-only setting; both gestures restore 50%. On an EQ point, the gestures restore that band's frequency, gain, Q and shape together.
 - Click the vector MIDI socket button immediately left of Randomise to show MIDI Learn. Click a blue outlined control and move a MIDI CC controller; the armed outline is yellow and the assigned CC number appears on a bottom-centred blue badge. Right-click an outlined control to remove its assignment. Click the MIDI button again to leave Learn mode. MIDI CC assignments continue working with the interface closed; the host must route MIDI CCs into Crusher.
-- Learn supports visible attached parameter knobs, sliders, dropdowns, section power/bypass buttons, shared stereo/mono and filter-shape selectors, and sequencer controls and target depths. UI-only buttons, sequencer grid cells, the multi-axis EQ graph and hidden context-menu-only parameters are not separate overlay targets.
+- Learn supports visible attached parameter knobs, sliders, dropdowns, section power/bypass buttons, shared stereo/mono and filter-shape selectors, and sequencer controls, WAVEFORM, USER and target depths. UI-only buttons, sequencer grid cells, the multi-axis EQ graph and hidden context-menu-only parameters are not separate overlay targets.
 - CCs 0–119 are supported across all MIDI channels; one CC maps to one parameter and one parameter to one CC. Assignment replaces an existing conflicting mapping. Mappings are saved in `Crusher_Data/Settings/MidiLearn.ini` separately from presets, and are loaded when a plugin instance is created.
-- Click the logo to toggle the **GUI Zoom** menu (75–300%). The hand cursor marks the logo’s clickable area. Click outside the menu to dismiss it. Preset, SEQ and Start/End Link use the common yellow active styling.
+- Click the logo to toggle the **GUI Zoom** menu (75–300%). The hand cursor marks the logo’s clickable area. Click outside the menu to dismiss it. Zoom is saved with the DAW instance, independently of effect presets. Choose **Set as Default** below the zoom choices to store the current size for new instances in `Settings.ini`; ordinary resizing and zoom selection do not change that default. Preset, SEQ and Start/End Link use the common yellow active styling.
 
 ## Sequencer and presets
+
+- **Colour lock:** The padlock to the right of LUM saves the current HUE, SAT and LUM values as the default in `Crusher_Data/Settings/SequencerColour.xml`. Yellow means the default is locked and overrides colours when loading effect presets. Click a yellow lock to unlock; grey allows presets to supply their own colours. Adjusting away from the default extinguishes the lock; returning to the default lights it again. Click a grey lock to save the current colour as the new default. DAW state retains the actual colour and explicit unlock state. New instances read the stored default; other existing instances retain their loaded default until recreated or explicitly changed.
+- **Waveform MIDI Learn:** WAVEFORM and USER have rectangular Learn outlines and bottom-centred CC badges. Incoming CC values select from the 14 built-in waves or the naturally sorted user sequence files. Empty USER lists do nothing; the file list is refreshed when required by MIDI selection. Repeated selections do not reload the pattern. Actions run on the processor's message-thread timer, including with the editor closed. Dropdown text and step graph update when the editor is visible. One 7-bit CC can address at most 128 distinct selections. The shared stepped mouse-wheel behaviour is retained.
 
 - Expand the 32-step sequencer with the SEQ control. It retains 16 modulated parameter-target slots, drag-to-target assignment, Gate controls and host-sync options.
 - Drag the name of a contextual control, the shared distortion OUTPUT label, or an existing supported parameter label to a target slot. The shared STEREO/MONO choice is host-automatable but is not a sequencer target.
@@ -117,7 +120,7 @@ All five new controls are saved, automated and available to the existing sequenc
 ## Identity and storage
 
 - Project/output: `Crusher`, VST3 binary `Crusher.vst3`
-- Version: `1.46.3`; manufacturer `sl23`; plugin code `cru1`; bundle ID `com.sl23.crusher`
+- Version: `1.47.0`; manufacturer `sl23`; plugin code `cru1`; bundle ID `com.sl23.crusher`
 - State root: `CrusherParameters`, schema version **3**
 - Presets: `.crusherpreset`; sequences: `.crusherseq` (`CrusherSequence` state root)
 - Portable data: **`Crusher_Data`** beside the installed VST3 when needed; the build does not create this directory.

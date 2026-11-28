@@ -485,6 +485,7 @@ private:
     void setSequencerOpen(bool);
     juce::Rectangle<float> renderedLogoBounds() const;
     void showZoomMenu();
+    void setZoomPercent(int);
     void updateSequencerTargetHighlights();
     void updateAnimatedParameterDisplays();
     void randomiseEffectParameters();
@@ -514,7 +515,9 @@ private:
     void returnKeyPressed(int) override;
     void selectedRowsChanged(int) override;
     void timerCallback() override;
-    void saveInterfaceSettings() const;
+    void saveInterfaceSettings(bool setZoomDefault = false) const;
+    bool zoomTrackingReady = false;
+    int lastZoomTrackedWidth = 0;
 
     int observedEditorWidth = designWidth;
     double observedThemeValue = 100.0;
