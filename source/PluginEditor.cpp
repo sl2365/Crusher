@@ -801,41 +801,13 @@ public:
 
         void nudge(int direction)
         {
-            std::array<float, crusher::sequencer::stepCount> values {};
-            for (int step = 0; step < crusher::sequencer::stepCount; ++step)
-            {
-                const auto index = static_cast<size_t>(step);
-                values[index] = steps[index]->convertFrom0to1(
-                    steps[index]->getValue());
-            }
-            for (int step = 0; step < crusher::sequencer::stepCount; ++step)
-            {
-                const int source = (step - direction
-                    + crusher::sequencer::stepCount)
-                    % crusher::sequencer::stepCount;
-                setParameterActualValue(steps[static_cast<size_t>(step)],
-                                        values[static_cast<size_t>(source)]);
-            }
+            processor.nudgeSequencerPattern(false, direction);
             repaint();
         }
 
         void nudgeGates(int direction)
         {
-            std::array<float, crusher::sequencer::stepCount> values {};
-            for (int step = 0; step < crusher::sequencer::stepCount; ++step)
-            {
-                const auto index = static_cast<size_t>(step);
-                values[index] = gateSteps[index]->convertFrom0to1(
-                    gateSteps[index]->getValue());
-            }
-            for (int step = 0; step < crusher::sequencer::stepCount; ++step)
-            {
-                const int source = (step - direction
-                    + crusher::sequencer::stepCount)
-                    % crusher::sequencer::stepCount;
-                setParameterActualValue(gateSteps[static_cast<size_t>(step)],
-                                        values[static_cast<size_t>(source)]);
-            }
+            processor.nudgeSequencerPattern(true, direction);
             repaint();
         }
 
@@ -1205,7 +1177,7 @@ public:
             graphics.drawText("!!!", randomButtonBounds(),
                               juce::Justification::centred, false);
             const auto slots = assignedSlots();
-            const auto depthColour = filterColourForId(1, 0);
+            const auto depthColour = themeDistortionRed;
             if (slots.empty())
             {
                 graphics.setColour(knobLabelColour.darker(0.25f));
@@ -1728,6 +1700,10 @@ public:
         gateModeButton.setColour(juce::ToggleButton::textColourId,
                                  knobLabelColour);
         gateModeButton.getProperties().set("sequencerLabelStyle", true);
+        nudgeLeft.getProperties().set("midiLearnId", "sequencerStepNudge");
+        nudgeRight.getProperties().set("midiLearnId", "sequencerStepNudge");
+        gateNudgeLeft.getProperties().set("midiLearnId", "sequencerGateNudge");
+        gateNudgeRight.getProperties().set("midiLearnId", "sequencerGateNudge");
         nudgeLeft.setName("Nudge pattern left");
         nudgeRight.setName("Nudge pattern right");
         gateNudgeLeft.setName("Nudge Gates left");
@@ -2646,11 +2622,11 @@ private:
     LookAndFeel patternMenuLookAndFeel { true };
     StepGrid grid;
     TargetList targets;
-    juce::ToggleButton hostSync;
-    juce::ToggleButton enabledButton;
-    juce::ToggleButton bipolarButton;
-    juce::ToggleButton animateButton;
-    juce::ToggleButton gateModeButton;
+    dca::LedLabelToggle hostSync;
+    dca::LedLabelToggle enabledButton;
+    dca::LedLabelToggle bipolarButton;
+    dca::LedLabelToggle animateButton;
+    dca::LedLabelToggle gateModeButton;
     juce::ToggleButton rangeLinkButton;
     juce::ToggleButton colourLockButton;
     SteppedComboBox waveformBox;
@@ -3961,7 +3937,12 @@ public:
             const auto targetName = parameter != nullptr ? parameter->getName(64)
                 : id == "sequencerWaveformAction" ? juce::String("WAVEFORM")
                 : id == "sequencerUserWaveformAction" ? juce::String("USER") : id;
-            editor.information.setText("MIDI LEARN | Move a MIDI controller for " + targetName + ".", juce::dontSendNotification);
+            if (id == "sequencerStepNudge" || id == "sequencerGateNudge")
+                editor.information.setText("MIDI LEARN | Turn an absolute MIDI CC knob for "
+                    + juce::String(id == "sequencerStepNudge" ? "STEPS" : "GATE") + " nudge.",
+                    juce::dontSendNotification);
+            else
+                editor.information.setText("MIDI LEARN | Move a MIDI controller for " + targetName + ".", juce::dontSendNotification);
         }
         refresh();
     }
@@ -4054,7 +4035,7 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
     content.addAndMakeVisible(logoHitTarget);
     zoomMenuLookAndFeel.setColour(juce::PopupMenu::headerTextColourId, juce::Colours::white);
 
-    versionLabel.setText("v1.47.0", juce::dontSendNotification);
+    versionLabel.setText("v1.48.1", juce::dontSendNotification);
     versionLabel.setJustificationType(juce::Justification::centred);
     versionLabel.setColour(juce::Label::textColourId, knobIndicatorColour);
     versionLabel.setFont(juce::Font(juce::FontOptions(8.5f,
@@ -4818,9 +4799,23 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
 
 CrusherAudioProcessorEditor::~CrusherAudioProcessorEditor()
 {
+    closingEditor = true;
     stopTimer();
-    if (zoomMenuOpen)
-        juce::PopupMenu::dismissAllActiveMenus();
+    juce::PopupMenu::dismissAllActiveMenus();
+    presetFileChooser.reset();
+    if (presetOverwriteWindow != nullptr)
+    {
+        presetOverwriteWindow->exitModalState(0);
+        presetOverwriteWindow->setLookAndFeel(nullptr);
+        presetOverwriteWindow.reset();
+    }
+    if (presetDeleteWindow != nullptr)
+    {
+        presetDeleteWindow->exitModalState(0);
+        presetDeleteWindow->setLookAndFeel(nullptr);
+        presetDeleteWindow.reset();
+    }
+
     processor.cancelMidiLearn();
     midiLearnOverlay.reset();
     saveInterfaceSettings();
@@ -5908,14 +5903,16 @@ void CrusherAudioProcessorEditor::showPresetContextMenu(
     juce::PopupMenu menu;
     menu.setLookAndFeel(&lookAndFeel);
     if (file.existsAsFile())
-    {
-        menu.addItem(1, "Copy preset");
-        menu.addSeparator();
-    }
-    menu.addItem(2, "Paste preset here",
+        menu.addItem(1, "Copy");
+    menu.addItem(2, "Paste",
                  copiedPresetFile.existsAsFile()
                     && ! favouritesViewSelected
                     && selectedPresetFolder.isDirectory());
+    if (file.existsAsFile() && file.hasFileExtension(presetFileExtension))
+    {
+        menu.addSeparator();
+        menu.addItem(3, "Delete");
+    }
     lookAndFeel.setPopupBorderColour(themeDistortionRed);
     const auto safeThis = juce::Component::SafePointer<
         CrusherAudioProcessorEditor>(this);
@@ -5926,14 +5923,88 @@ void CrusherAudioProcessorEditor::showPresetContextMenu(
             .withMinimumWidth(150),
         [safeThis, file, destinationFolder](int result)
         {
-            if (auto* editor = safeThis.getComponent())
+            if (auto* editor = safeThis.getComponent(); editor != nullptr && !editor->closingEditor)
             {
                 if (result == 1)
                     editor->copyPreset(file);
                 else if (result == 2)
                     editor->pastePresetIntoFolder(destinationFolder);
+                else if (result == 3)
+                    editor->confirmDeletePreset(file);
             }
         });
+}
+
+void CrusherAudioProcessorEditor::confirmDeletePreset(const juce::File& file)
+{
+    const auto root = CrusherAudioProcessor::getPresetsDirectory();
+    if (closingEditor || presetDeleteWindow != nullptr
+        || presetOverwriteWindow != nullptr
+        || ! file.existsAsFile() || ! file.hasFileExtension(presetFileExtension)
+        || ! file.isAChildOf(root))
+        return;
+
+    presetDeleteWindow = std::make_unique<juce::AlertWindow>(
+        "Delete Preset?",
+        "Are you sure you want to delete the preset '" + file.getFileNameWithoutExtension()
+            + "'?\n\nThe preset will be moved to the system Recycle Bin or Trash.",
+        juce::AlertWindow::WarningIcon, this);
+    presetDeleteWindow->setLookAndFeel(&lookAndFeel);
+    presetDeleteWindow->addButton("Cancel", 0,
+        juce::KeyPress(juce::KeyPress::escapeKey, 0, 0));
+    presetDeleteWindow->addButton("Delete", 1);
+
+    const auto safeThis = juce::Component::SafePointer<
+        CrusherAudioProcessorEditor>(this);
+    presetDeleteWindow->enterModalState(
+        true,
+        juce::ModalCallbackFunction::create(
+            [safeThis, file](int result)
+            {
+                auto* editor = safeThis.getComponent();
+                if (editor == nullptr || editor->closingEditor
+                    || editor->presetDeleteWindow == nullptr)
+                    return;
+
+                editor->presetDeleteWindow->setLookAndFeel(nullptr);
+                editor->presetDeleteWindow.reset();
+                if (result != 1)
+                    return;
+
+                const auto rootDirectory = CrusherAudioProcessor::getPresetsDirectory();
+                if (! file.existsAsFile() || ! file.hasFileExtension(presetFileExtension)
+                    || ! file.isAChildOf(rootDirectory) || ! file.moveToTrash())
+                {
+                    juce::AlertWindow::showMessageBoxAsync(
+                        juce::AlertWindow::WarningIcon,
+                        "Preset Deletion Failed",
+                        "The preset could not be moved to the system Recycle Bin or Trash.",
+                        "OK", editor);
+                    return;
+                }
+
+                const auto relativePath = file.getRelativePathFrom(rootDirectory)
+                    .replaceCharacter('\\', '/');
+                const int favouriteIndex = editor->favouritePresetPaths.indexOf(relativePath, true);
+                if (favouriteIndex >= 0)
+                {
+                    editor->favouritePresetPaths.remove(favouriteIndex);
+                    editor->saveFavouritePresets();
+                }
+                if (editor->copiedPresetFile == file)
+                    editor->copiedPresetFile = juce::File();
+                if (editor->processor.getCurrentPresetFile() == file)
+                    editor->processor.parameters.state.removeProperty("currentPresetPath", nullptr);
+                if (editor->currentPresetFile == file)
+                    editor->currentPresetFile = juce::File();
+
+                editor->refreshPresetList();
+                editor->information.setText(
+                    "PRESET DELETED: " + file.getFileNameWithoutExtension()
+                        + "\nThe preset has been moved to the system Recycle Bin or Trash.",
+                    juce::dontSendNotification);
+            }),
+        false);
 }
 
 void CrusherAudioProcessorEditor::showCreatePresetFolderDialog(
@@ -6464,7 +6535,62 @@ void CrusherAudioProcessorEditor::saveCurrentPreset()
         return;
     }
 
-    const auto result = processor.savePresetToFile(currentPresetFile);
+    requestPresetSave(currentPresetFile, false);
+}
+
+void CrusherAudioProcessorEditor::requestPresetSave(const juce::File& file, bool saveAs)
+{
+    if (closingEditor || presetOverwriteWindow != nullptr
+        || presetDeleteWindow != nullptr)
+        return;
+
+    if (! file.existsAsFile())
+    {
+        writePresetFile(file, saveAs, false);
+        return;
+    }
+
+    presetOverwriteWindow = std::make_unique<juce::AlertWindow>(
+        "Overwrite Preset?",
+        "Are you sure you want to overwrite the preset '" + file.getFileNameWithoutExtension()
+            + "'?\n\nThe existing preset will be replaced with the current settings.",
+        juce::AlertWindow::WarningIcon, this);
+    presetOverwriteWindow->setLookAndFeel(&lookAndFeel);
+    presetOverwriteWindow->addButton("Cancel", 0,
+        juce::KeyPress(juce::KeyPress::escapeKey, 0, 0));
+    presetOverwriteWindow->addButton("Overwrite", 1);
+
+    const auto safeThis = juce::Component::SafePointer<
+        CrusherAudioProcessorEditor>(this);
+    presetOverwriteWindow->enterModalState(
+        true,
+        juce::ModalCallbackFunction::create(
+            [safeThis, file, saveAs](int result)
+            {
+                auto* editor = safeThis.getComponent();
+                if (editor == nullptr || editor->closingEditor
+                    || editor->presetOverwriteWindow == nullptr)
+                    return;
+
+                editor->presetOverwriteWindow->setLookAndFeel(nullptr);
+                editor->presetOverwriteWindow.reset();
+                if (result == 1)
+                    editor->writePresetFile(file, saveAs, true);
+            }),
+        false);
+}
+
+void CrusherAudioProcessorEditor::writePresetFile(const juce::File& file, bool saveAs,
+                                          bool overwriteConfirmed)
+{
+    // Recheck the destination before writing, in case a new file appeared.
+    if (! overwriteConfirmed && file.existsAsFile())
+    {
+        requestPresetSave(file, saveAs);
+        return;
+    }
+
+    const auto result = processor.savePresetToFile(file);
     if (result.failed())
     {
         information.setText("PRESET SAVE FAILED | " + result.getErrorMessage(),
@@ -6472,11 +6598,23 @@ void CrusherAudioProcessorEditor::saveCurrentPreset()
         return;
     }
 
-    refreshPresetList();
+    if (saveAs)
+    {
+        currentPresetFile = file;
+        selectedPresetFolder = file.getParentDirectory();
+        rebuildPresetFolderTree();
+    }
+    else
+    {
+        refreshPresetList();
+    }
     updatePresetNavigationDisplay();
     information.setText(
-        "PRESET SAVED: " + currentPresetFile.getFileNameWithoutExtension()
-            + "\nThe current preset file has been overwritten with the latest settings.",
+        juce::String(saveAs ? "PRESET SAVED AS: " : "PRESET SAVED: ")
+            + file.getFileNameWithoutExtension()
+            + (overwriteConfirmed
+                ? "\nThe preset file has been overwritten with the latest settings."
+                : "\nThe preset has been saved."),
         juce::dontSendNotification);
 }
 
@@ -6502,12 +6640,11 @@ void CrusherAudioProcessorEditor::showPresetSaveAs()
         CrusherAudioProcessorEditor>(this);
     presetFileChooser->launchAsync(
         juce::FileBrowserComponent::saveMode
-            | juce::FileBrowserComponent::canSelectFiles
-            | juce::FileBrowserComponent::warnAboutOverwriting,
+            | juce::FileBrowserComponent::canSelectFiles,
         [safeThis](const juce::FileChooser& chooser)
         {
             auto* editor = safeThis.getComponent();
-            if (editor == nullptr)
+            if (editor == nullptr || editor->closingEditor)
                 return;
 
             auto file = chooser.getResult();
@@ -6528,23 +6665,7 @@ void CrusherAudioProcessorEditor::showPresetSaveAs()
                 return;
             }
 
-            const auto result = editor->processor.savePresetToFile(file);
-            if (result.failed())
-            {
-                editor->information.setText(
-                    "PRESET SAVE FAILED | " + result.getErrorMessage(),
-                    juce::dontSendNotification);
-                return;
-            }
-
-            editor->currentPresetFile = file;
-            editor->selectedPresetFolder = parentDirectory;
-            editor->rebuildPresetFolderTree();
-            editor->updatePresetNavigationDisplay();
-            editor->information.setText(
-                "PRESET SAVED AS: " + file.getFileNameWithoutExtension()
-                    + "\nThe Save button now overwrites this file; use Save As... to save another copy.",
-                juce::dontSendNotification);
+            editor->requestPresetSave(file, true);
         });
 }
 

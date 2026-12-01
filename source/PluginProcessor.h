@@ -73,6 +73,7 @@ public:
     // MIDI learn is independent of preset state. All mapping edits and host
     // notifications run on the message thread; audio only captures CC bytes.
     bool isMidiLearnTarget(const juce::String& id) const;
+    void nudgeSequencerPattern(bool gates, int displacement);
     int getEditorZoomPercent() const noexcept { return editorZoomPercent.load(); }
     void setEditorZoomPercent(int percent) noexcept { editorZoomPercent.store(juce::jlimit(75, 300, percent)); }
     bool isSequencerColourLocked() const;
@@ -120,7 +121,12 @@ public:
 private:
     static constexpr int midiCCCount = 120; // Channel-mode CCs 120–127 are reserved.
     std::array<std::atomic<std::uint64_t>, midiCCCount> midiIncoming {};
+    // First captured position for a restored mapping, even if several CCs
+    // arrive before the first timer update. Published before midiIncoming.
+    static_assert(std::atomic<int>::is_always_lock_free, "MIDI capture must be lock-free");
+    std::array<std::atomic<int>, midiCCCount> midiFirstValue {};
     std::array<std::uint64_t, midiCCCount> midiConsumed {};
+
     std::array<juce::String, midiCCCount> midiMapping {};
     std::atomic<std::uint64_t> midiLatest { 0 };
     std::atomic<bool> midiCaptureEnabled { false };

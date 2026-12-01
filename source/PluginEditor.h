@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "LedLabelToggle.h"
 #include <cmath>
 #include <functional>
 
@@ -410,8 +411,8 @@ private:
     FilterShapeButton filterHighButton { 2 };
     SteppedComboBox distModeBox; // shared input-mode parameter bridge
     juce::Label ampCabinetLabel;
-    juce::ToggleButton distStereoButton { "STEREO" };
-    juce::ToggleButton distMonoButton { "MONO" };
+    dca::LedLabelToggle distStereoButton { "STEREO" };
+    dca::LedLabelToggle distMonoButton { "MONO" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>
         ampCabinetAttachment, distModeAttachment;
     juce::Label distortionTypeLabel;
@@ -447,6 +448,9 @@ private:
     std::unique_ptr<FolderTreeItem> presetFolderRoot;
     std::unique_ptr<juce::FileChooser> presetFileChooser;
     std::unique_ptr<juce::AlertWindow> presetFolderNameWindow;
+    std::unique_ptr<juce::AlertWindow> presetOverwriteWindow;
+    std::unique_ptr<juce::AlertWindow> presetDeleteWindow;
+    bool closingEditor = false;
     juce::Array<juce::File> visiblePresetFiles;
     juce::File selectedPresetFolder;
     juce::File currentPresetFile;
@@ -508,6 +512,9 @@ private:
     void loadFavouritePresets();
     void saveFavouritePresets() const;
     void saveCurrentPreset();
+    void requestPresetSave(const juce::File&, bool saveAs);
+    void writePresetFile(const juce::File&, bool saveAs, bool overwriteConfirmed);
+    void confirmDeletePreset(const juce::File&);
     void showPresetSaveAs();
     int getNumRows() override;
     void paintListBoxItem(int, juce::Graphics&, int, int, bool) override;

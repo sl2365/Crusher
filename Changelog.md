@@ -1,5 +1,16 @@
 # Crusher Changelog
 
+## v1.48.1 — LED-label constructor build fix (2026-12-01)
+
+- Allow named and unnamed LedLabelToggle construction, forwarding button text to JUCE while retaining the restricted hit area and hand cursor. Fixes MSVC C2665 for STEREO/MONO. No other functional changes.
+
+## v1.48.0 — Template v0.1.28 consistency (2026-12-01)
+
+- Port absolute MIDI Learn STEPS and GATE nudges from Template v0.1.28, including independent arrow-pair mappings, initial-position baseline, exact signed CC deltas, circular 32-cell rotation and processor-side notifications. Mouse arrows use the same routine. Existing MIDI IDs and parameter schema unchanged.
+- Match TARGETS depth ring and amount arc to the THEME bar accent; constrain all seven LED-label/radio buttons to their visible horizontal span, retaining Crusher’s renderer and layout.
+- Port asynchronous Overwrite/Cancel and Delete/Cancel confirmations, Copy/Paste/separator/Delete preset menu, safe Recycle Bin/Trash deletion and reference cleanup, including Favourites.
+- Distortion DSP, sequencer playback, parameters and Resources unchanged. Standalone extracted-function C++17/UBSan harness passed all 16,384 restored CC endpoint pairs, repeated values, learning/remapping, ordinary CC and 255 signed rotation cases; source/archive checks passed. Windows compilation, host interactions and hardware/Recycle Bin tests pending.
+
 ## v1.47.0 — Instance zoom, sequencer colour lock and waveform MIDI Learn (2026-11-28)
 
 - Ported the Transform v1.43.25 behaviour: compact 75 px minimum-width zoom menu with 19 px rows, instance zoom saved in DAW state, and an explicit Set as Default action. Ordinary resizing no longer changes global default zoom.

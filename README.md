@@ -109,6 +109,9 @@ All five new controls are saved, automated and available to the existing sequenc
 
 - **Colour lock:** The padlock to the right of LUM saves the current HUE, SAT and LUM values as the default in `Crusher_Data/Settings/SequencerColour.xml`. Yellow means the default is locked and overrides colours when loading effect presets. Click a yellow lock to unlock; grey allows presets to supply their own colours. Adjusting away from the default extinguishes the lock; returning to the default lights it again. Click a grey lock to save the current colour as the new default. DAW state retains the actual colour and explicit unlock state. New instances read the stored default; other existing instances retain their loaded default until recreated or explicitly changed.
 - **Waveform MIDI Learn:** WAVEFORM and USER have rectangular Learn outlines and bottom-centred CC badges. Incoming CC values select from the 14 built-in waves or the naturally sorted user sequence files. Empty USER lists do nothing; the file list is refreshed when required by MIDI selection. Repeated selections do not reload the pattern. Actions run on the processor's message-thread timer, including with the editor closed. Dropdown text and step graph update when the editor is visible. One 7-bit CC can address at most 128 distinct selections. The shared stepped mouse-wheel behaviour is retained.
+- **STEPS / GATE MIDI nudges:** In MIDI Learn, select either arrow of the STEPS or GATE pair and turn an absolute CC encoder or knob. Each pair shares one independent assignment. Learning establishes the starting position without moving the pattern; each subsequent CC unit rotates its 32 cells by one position, wrapping around the ends. The first received CC position establishes the baseline for a restored mapping. Assignments work with the editor closed; relative/endless 1/127 encoders must be configured to send absolute positions. Mouse arrows continue to move one cell.
+- **Preset browser:** SAVE and SAVE AS ask for confirmation before overwriting an existing preset. Right-click a preset for Copy, Paste, separator and Delete. Delete requires confirmation and moves the file to the system Recycle Bin or Trash; it does not reset the current sound.
+- **Sequencer targets:** The depth ring and amount arc use the same red accent as the THEME colour bar. LED-label and Amp radio hit areas end at the visible LED/text span.
 
 - Expand the 32-step sequencer with the SEQ control. It retains 16 modulated parameter-target slots, drag-to-target assignment, Gate controls and host-sync options.
 - Drag the name of a contextual control, the shared distortion OUTPUT label, or an existing supported parameter label to a target slot. The shared STEREO/MONO choice is host-automatable but is not a sequencer target.
@@ -120,7 +123,7 @@ All five new controls are saved, automated and available to the existing sequenc
 ## Identity and storage
 
 - Project/output: `Crusher`, VST3 binary `Crusher.vst3`
-- Version: `1.47.0`; manufacturer `sl23`; plugin code `cru1`; bundle ID `com.sl23.crusher`
+- Version: `1.48.1`; manufacturer `sl23`; plugin code `cru1`; bundle ID `com.sl23.crusher`
 - State root: `CrusherParameters`, schema version **3**
 - Presets: `.crusherpreset`; sequences: `.crusherseq` (`CrusherSequence` state root)
 - Portable data: **`Crusher_Data`** beside the installed VST3 when needed; the build does not create this directory.
