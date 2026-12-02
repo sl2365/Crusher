@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "ComponentThemeEditor.h"
 #include "LedLabelToggle.h"
 #include <cmath>
 #include <functional>
@@ -175,6 +176,7 @@ private:
         bool dragHandleOnly = false;
         bool dragHandleRight = false;
         void setTargetAppearance(bool assigned, juce::Colour accent);
+        void refreshThemeColour();
         void paint(juce::Graphics&) override;
         void mouseDrag(const juce::MouseEvent&) override;
     private:
@@ -204,10 +206,12 @@ private:
         int mode = 0;
     };
     class FolderTreeItem;
-    class LookAndFeel final : public juce::LookAndFeel_V4
+    class LookAndFeel final : public juce::LookAndFeel_V4, public templateTheme::PaletteProvider
     {
     public:
         explicit LookAndFeel(bool compactPopupFont = false, bool zoomMenu = false);
+        void setThemePalette(const templateTheme::Palette& palette);
+        const templateTheme::Palette& getThemePalette() const noexcept override { return *componentPalette; }
         juce::Label* createSliderTextBox(juce::Slider&) override;
         juce::Font getPopupMenuFont() override;
         void getIdealPopupMenuSectionHeaderSizeWithOptions(
@@ -237,9 +241,11 @@ private:
         }
         juce::Colour getPopupBorderColour() const noexcept
         {
-            return popupBorderColour;
+            return templateTheme::resolve(*componentPalette, templateTheme::effectAccent, popupBorderColour);
         }
     private:
+        templateTheme::Palette initialPalette = templateTheme::factoryPalette();
+        const templateTheme::Palette* componentPalette = &initialPalette;
         juce::Colour popupBorderColour { 0xff8e414b };
         bool useCompactPopupFont = false;
         bool isZoomMenu = false;
@@ -249,6 +255,9 @@ private:
     LookAndFeel lookAndFeel;
     LookAndFeel zoomMenuLookAndFeel { false, true };
     juce::Component content;
+    juce::ToggleButton componentThemeButton;
+    std::unique_ptr<templateTheme::ComponentThemeEditor> componentThemeEditor;
+    bool presetChooserActive = false;
     juce::Component logoHitTarget;
     bool zoomMenuOpen = false;
     std::vector<std::unique_ptr<Dial>> dials;
@@ -477,7 +486,9 @@ private:
     void updateFilterShapeIcons();
     void showParameterEnvMenu(const juce::String&, juce::Point<int>);
     juce::Colour filterAccent(int filterIndex) const;
-    juce::Colour panelColour(int filterIndex) const;
+    void refreshComponentTheme();
+    juce::Colour colourBarColour() const;
+    void paintPanelSurround(juce::Graphics&, juce::Rectangle<float>, float globalY) const;
     void setPresetBrowserOpen(bool);
     void updatePresetBrowserVisibility();
     void rebuildPresetFolderTree();

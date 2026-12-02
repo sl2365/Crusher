@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "ThemePalette.h"
 #include "CrusherSequencer.h"
 #include "HumpDSP/Distortion.h"
 #include "HumpDSP/Filter.h"
@@ -40,6 +41,10 @@
 class CrusherAudioProcessor final : public juce::AudioProcessor, private juce::Timer
 {
 public:
+    // Message-thread component palette, independent of host/preset state.
+    templateTheme::Palette& componentPalette() noexcept { return componentColours; }
+    juce::File& componentThemeFile() noexcept { return associatedThemeFile; }
+    const juce::File& componentThemeSettings() const noexcept { return themeSettings; }
     CrusherAudioProcessor();
     ~CrusherAudioProcessor() override;
     using juce::AudioProcessor::processBlockBypassed;
@@ -119,6 +124,8 @@ public:
     { return envelopeMeter.load(std::memory_order_relaxed); }
 
 private:
+    templateTheme::Palette componentColours = templateTheme::factoryPalette();
+    juce::File associatedThemeFile, themeSettings;
     static constexpr int midiCCCount = 120; // Channel-mode CCs 120–127 are reserved.
     std::array<std::atomic<std::uint64_t>, midiCCCount> midiIncoming {};
     // First captured position for a restored mapping, even if several CCs

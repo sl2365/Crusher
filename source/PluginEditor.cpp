@@ -18,23 +18,7 @@ const juce::Colour bipolarLedColour(0xffd96b72);
 const juce::Colour unipolarNegativeLedColour(0xff8f68cf);
 const juce::Colour powerLedColour(0xff82d16a);
 const juce::Colour presetAccentColour(0xff72b9a9);
-// Theme is bipolar: image on the left, charcoal in the centre, muted
-// distortion-red on the right. The dark control panels remain opaque.
-const juce::Colour themeNeutralColour(0xff24292f);
 const juce::Colour themeDistortionRed(0xff8e414b);
-
-float themeImageOpacity(double themePercent) noexcept
-{
-    return juce::jlimit(0.0f, 1.0f,
-        static_cast<float>((50.0 - themePercent) / 50.0));
-}
-
-juce::Colour themeSolidColour(double themePercent)
-{
-    return themeNeutralColour.interpolatedWith(themeDistortionRed,
-        juce::jlimit(0.0f, 1.0f,
-            static_cast<float>((themePercent - 50.0) / 50.0)));
-}
 
 constexpr auto presetFileExtension = ".crusherpreset";
 constexpr auto sequencerTargetDragPrefix = "crusher-sequencer-target:";
@@ -254,15 +238,17 @@ class PresetPopupList final : public juce::PopupMenu::CustomComponent,
 public:
     PresetPopupList(juce::Array<juce::File> filesToUse,
                     const juce::File& currentFile,
+                    const templateTheme::Palette& palette,
                     std::function<void(const juce::File&)> selectionCallback)
         : juce::PopupMenu::CustomComponent(false),
           files(std::move(filesToUse)),
+          componentPalette(palette),
           onSelected(std::move(selectionCallback)),
           list("Preset quick list", this)
     {
         list.setRowHeight(rowHeight);
         list.setColour(juce::ListBox::backgroundColourId,
-                       juce::Colour(0xff14181d));
+                       templateTheme::colour(palette, templateTheme::menuBackground));
         list.setColour(juce::ListBox::outlineColourId,
                        juce::Colours::transparentBlack);
         list.setOutlineThickness(0);
@@ -309,15 +295,15 @@ private:
 
         if (rowIsSelected)
         {
-            g.setColour(juce::Colour(0xff2a3037));
+            g.setColour(templateTheme::mapColour(componentPalette, juce::Colour(0xff2a3037)));
             g.fillRoundedRectangle(3.0f, 1.0f,
                                    static_cast<float>(width - 6),
                                    static_cast<float>(height - 2), 2.0f);
         }
 
         g.setColour(rowIsSelected
-            ? knobIndicatorColour.brighter(0.28f)
-            : knobValueColour);
+            ? templateTheme::mapColour(componentPalette, knobIndicatorColour).brighter(0.28f)
+            : templateTheme::mapColour(componentPalette, knobValueColour));
         g.setFont(getLookAndFeel().getPopupMenuFont());
         g.drawFittedText(files.getReference(row).getFileNameWithoutExtension(),
                          8, 0, juce::jmax(0, width - 16), height,
@@ -347,6 +333,7 @@ private:
     static constexpr int rowHeight = 20;
     static constexpr int maximumVisibleRows = 20;
     juce::Array<juce::File> files;
+    const templateTheme::Palette& componentPalette;
     std::function<void(const juce::File&)> onSelected;
     juce::ListBox list;
     int rowToReveal = -1;
@@ -412,15 +399,15 @@ public:
     {
         if (isSelected())
         {
-            g.setColour(presetAccentColour.withAlpha(0.30f));
+            g.setColour(templateTheme::ink(*this, presetAccentColour).withAlpha(0.30f));
             g.fillRoundedRectangle(0.0f, 1.0f, static_cast<float>(width),
                                    static_cast<float>(height - 2), 3.0f);
         }
 
         if (isFavouriteItem)
         {
-            g.setColour(isSelected() ? knobIndicatorColour
-                                     : knobLabelColour.brighter(0.12f));
+            g.setColour(isSelected() ? templateTheme::ink(*this, knobIndicatorColour)
+                                     : templateTheme::ink(*this, knobLabelColour).brighter(0.12f));
             g.fillPath(makeStarPath({ 2.0f,
                 static_cast<float>(height) * 0.5f - 6.0f,
                 12.0f, 12.0f }));
@@ -430,14 +417,14 @@ public:
             const auto folderBounds = juce::Rectangle<float>(
                 2.0f, static_cast<float>(height) * 0.5f - 5.0f,
                 13.0f, 10.0f);
-            g.setColour(isSelected() ? knobIndicatorColour
-                                     : knobLabelColour.brighter(0.12f));
+            g.setColour(isSelected() ? templateTheme::ink(*this, knobIndicatorColour)
+                                     : templateTheme::ink(*this, knobLabelColour).brighter(0.12f));
             g.fillRoundedRectangle(folderBounds, 1.5f);
             g.fillRect(folderBounds.getX() + 1.5f,
                        folderBounds.getY() - 2.0f, 5.0f, 3.0f);
         }
         g.setColour(isSelected() ? juce::Colours::white
-                                 : knobValueColour);
+                                 : templateTheme::ink(*this, knobValueColour));
         g.setFont(juce::Font(juce::FontOptions(11.0f)));
         g.drawFittedText(isFavouriteItem ? "Favourites"
                                          : directory.getFileName(),
@@ -549,7 +536,7 @@ public:
         void paint(juce::Graphics& graphics) override
         {
             const auto whole = getLocalBounds().toFloat();
-            graphics.setColour(juce::Colour(0xff10151a));
+            graphics.setColour(templateTheme::ink(*this, juce::Colour(0xff10151a)));
             graphics.fillRoundedRectangle(whole, 5.0f);
             const auto graph = graphBounds();
             const float columnWidth = graph.getWidth()
@@ -613,7 +600,7 @@ public:
                     x, graph.getY(), columnWidth, graph.getHeight());
                 if ((step / 4) % 2 != 0)
                 {
-                    graphics.setColour(juce::Colour(0x0dffffff));
+                    graphics.setColour(templateTheme::ink(*this, juce::Colour(0x0dffffff)));
                     graphics.fillRect(cell);
                 }
                 if (step == active)
@@ -642,12 +629,12 @@ public:
                         juce::jmax(1.0f, columnWidth - 2.0f),
                         juce::jmax(0.0f, graph.getHeight() * displayed));
                 }
-                graphics.setColour(juce::Colour(0x553b4650));
+                graphics.setColour(templateTheme::ink(*this, juce::Colour(0x553b4650)));
                 graphics.drawVerticalLine(juce::roundToInt(x + columnWidth),
                                            graph.getY(), graph.getBottom());
                 if (step % 4 == 0)
                 {
-                    graphics.setColour(knobLabelColour);
+                    graphics.setColour(templateTheme::ink(*this, knobLabelColour));
                     graphics.drawText(juce::String(step + 1),
                         juce::roundToInt(x), 0,
                         juce::roundToInt(columnWidth * 4.0f), 12,
@@ -683,7 +670,7 @@ public:
                         envelope.lineTo(x, y);
                 }
             }
-            graphics.setColour(juce::Colour(0xb0000000));
+            graphics.setColour(templateTheme::ink(*this, juce::Colour(0xb0000000)));
             graphics.strokePath(envelope, juce::PathStrokeType(3.2f));
             graphics.setColour(accent.brighter(0.50f));
             graphics.strokePath(envelope, juce::PathStrokeType(1.35f));
@@ -692,7 +679,7 @@ public:
                 if (step >= first && step <= last)
                     continue;
                 const float x = graph.getX() + columnWidth * step;
-                graphics.setColour(juce::Colour(0xb0101419));
+                graphics.setColour(templateTheme::ink(*this, juce::Colour(0xb0101419)));
                 graphics.fillRect(x, graph.getY(), columnWidth,
                                   graph.getHeight());
             }
@@ -718,7 +705,7 @@ public:
                 const auto cellAccent = accent.withAlpha(
                     step == active ? 0.95f : 0.72f);
 
-                graphics.setColour(juce::Colour(0xff111820));
+                graphics.setColour(templateTheme::ink(*this, juce::Colour(0xff111820)));
                 graphics.fillRoundedRectangle(cell, 2.0f);
                 if (mode == crusher::sequencer::GateStepMode::shortStep)
                 {
@@ -746,7 +733,7 @@ public:
                         arrow.startNewSubPath(centre.x + halfWidth, centre.y);
                         arrow.lineTo(centre.x + halfWidth - halfHeight,
                                      centre.y + halfHeight);
-                        graphics.setColour(juce::Colour(0xff10151a)
+                        graphics.setColour(templateTheme::ink(*this, juce::Colour(0xff10151a))
                                                .withAlpha(0.88f));
                         graphics.strokePath(
                             arrow, juce::PathStrokeType(1.25f));
@@ -755,12 +742,12 @@ public:
 
                 graphics.setColour(
                     mode == crusher::sequencer::GateStepMode::off
-                        ? knobTrackColour : cellAccent.brighter(0.18f));
+                        ? templateTheme::ink(*this, knobTrackColour) : cellAccent.brighter(0.18f));
                 graphics.drawRoundedRectangle(
                     cell, 2.0f, step == active ? 1.4f : 0.8f);
                 if (step < first || step > last)
                 {
-                    graphics.setColour(juce::Colour(0xb0101419));
+                    graphics.setColour(templateTheme::ink(*this, juce::Colour(0xb0101419)));
                     graphics.fillRoundedRectangle(cell, 2.0f);
                 }
             }
@@ -884,8 +871,7 @@ public:
 
         void showPatternMenu()
         {
-            compactPopupLookAndFeel.setPopupBorderColour(
-                sharedPopupLookAndFeel.getPopupBorderColour());
+            compactPopupLookAndFeel.setPopupBorderColour(themeDistortionRed);
             juce::PopupMenu menu;
             menu.setLookAndFeel(&compactPopupLookAndFeel);
             menu.addItem(1, "Zero");
@@ -964,8 +950,7 @@ public:
 
         void showGateMenu()
         {
-            compactPopupLookAndFeel.setPopupBorderColour(
-                sharedPopupLookAndFeel.getPopupBorderColour());
+            compactPopupLookAndFeel.setPopupBorderColour(themeDistortionRed);
             juce::PopupMenu menu;
             menu.setLookAndFeel(&compactPopupLookAndFeel);
             menu.addItem(1, "Short");
@@ -1161,26 +1146,26 @@ public:
 
         void paint(juce::Graphics& graphics) override
         {
-            graphics.setColour(juce::Colour(0xff10151a));
+            graphics.setColour(templateTheme::ink(*this, juce::Colour(0xff10151a)));
             graphics.fillRoundedRectangle(getLocalBounds().toFloat(), 5.0f);
             graphics.setColour(dragOver
-                ? controlAccentColour.brighter(0.25f)
-                : controlAccentColour.withAlpha(0.65f));
+                ? templateTheme::ink(*this, controlAccentColour).brighter(0.25f)
+                : templateTheme::ink(*this, controlAccentColour).withAlpha(0.65f));
             graphics.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f),
                                            5.0f, dragOver ? 2.0f : 1.0f);
-            graphics.setColour(knobLabelColour);
+            graphics.setColour(templateTheme::ink(*this, knobLabelColour));
             graphics.setFont(juce::FontOptions(10.5f, juce::Font::bold));
             graphics.drawText("TARGETS", 5, 3, getWidth() - 10, 14,
                               juce::Justification::centred);
-            graphics.setColour(knobIndicatorColour);
+            graphics.setColour(templateTheme::ink(*this, knobIndicatorColour));
             graphics.setFont(juce::FontOptions(12.5f, juce::Font::bold));
             graphics.drawText("!!!", randomButtonBounds(),
                               juce::Justification::centred, false);
             const auto slots = assignedSlots();
-            const auto depthColour = themeDistortionRed;
+            const auto depthColour = templateTheme::colour(processor.componentPalette(), templateTheme::effectTop);
             if (slots.empty())
             {
-                graphics.setColour(knobLabelColour.darker(0.25f));
+                graphics.setColour(templateTheme::ink(*this, knobLabelColour).darker(0.25f));
                 graphics.setFont(juce::FontOptions(10.5f));
                 graphics.drawFittedText("DROP PARAMETER LABELS HERE",
                     8, 28, getWidth() - 16, getHeight() - 36,
@@ -1202,18 +1187,18 @@ public:
                 const int y = 20 + visibleRow * rowHeight;
                 const bool isEnabled = enabledForSlot(slot);
                 graphics.setColour(isEnabled
-                                             ? controlAccentColour.withAlpha(0.18f)
-                                             : juce::Colour(0xff171c21));
+                                             ? templateTheme::ink(*this, controlAccentColour).withAlpha(0.18f)
+                                             : templateTheme::ink(*this, juce::Colour(0xff171c21)));
                 graphics.fillRoundedRectangle(4.0f, static_cast<float>(y),
                     static_cast<float>(getWidth() - 8),
                     static_cast<float>(rowHeight - 2), 2.5f);
-                graphics.setColour(isEnabled ? controlAccentColour
-                                             : knobTrackColour);
+                graphics.setColour(isEnabled ? templateTheme::ink(*this, controlAccentColour)
+                                             : templateTheme::ink(*this, knobTrackColour));
                 graphics.fillEllipse(8.0f, static_cast<float>(y + 6), 6.0f, 6.0f);
 
                 const auto knob = depthBoundsForVisibleRow(visibleRow).toFloat();
                 const float rowAlpha = isEnabled ? 1.0f : 0.42f;
-                graphics.setColour(juce::Colour(0xff090c0f).withMultipliedAlpha(
+                graphics.setColour(templateTheme::ink(*this, juce::Colour(0xff090c0f)).withMultipliedAlpha(
                     rowAlpha));
                 graphics.fillEllipse(knob);
                 graphics.setColour(depthColour.withAlpha(
@@ -1241,14 +1226,14 @@ public:
                             juce::PathStrokeType::rounded));
                 }
 
-                graphics.setColour(isEnabled ? knobValueColour
-                                             : knobLabelColour.darker(0.35f));
+                graphics.setColour(isEnabled ? templateTheme::ink(*this, knobValueColour)
+                                             : templateTheme::ink(*this, knobLabelColour).darker(0.35f));
                 graphics.setFont(juce::FontOptions(10.5f,
                     isEnabled ? juce::Font::bold : juce::Font::plain));
                 graphics.drawFittedText(crusher::sequencer::targetName(
                         choiceForSlot(slot)), 38, y + 1, getWidth() - 61,
                     rowHeight - 4, juce::Justification::centredLeft, 1);
-                graphics.setColour(knobLabelColour);
+                graphics.setColour(templateTheme::ink(*this, knobLabelColour));
                 const float closeX = static_cast<float>(getWidth() - 12);
                 const float closeY = static_cast<float>(y)
                                    + 0.5f * static_cast<float>(rowHeight - 2);
@@ -1259,7 +1244,7 @@ public:
             }
             if (canScrollUp())
             {
-                graphics.setColour(controlAccentColour);
+                graphics.setColour(templateTheme::ink(*this, controlAccentColour));
                 const auto bounds = scrollUpBounds().toFloat();
                 const auto centre = bounds.getCentre();
                 graphics.drawLine(centre.x - 4.0f, centre.y + 2.0f,
@@ -1269,7 +1254,7 @@ public:
             }
             if (canScrollDown())
             {
-                graphics.setColour(controlAccentColour);
+                graphics.setColour(templateTheme::ink(*this, controlAccentColour));
                 const auto bounds = scrollDownBounds().toFloat();
                 const auto centre = bounds.getCentre();
                 graphics.drawLine(centre.x - 4.0f, centre.y - 2.0f,
@@ -1606,19 +1591,16 @@ public:
 
     SequencerPanel(CrusherAudioProcessor& audioProcessor,
                    LookAndFeel& sharedLookAndFeel,
-                   std::function<juce::Colour()> surroundColourProvider,
-                   juce::Image backgroundArtwork,
-                   std::function<float()> backgroundOpacityProvider,
+                   std::function<void(juce::Graphics&, juce::Rectangle<float>, float)> surroundPainter,
                    std::function<void(const juce::String&)> helpCallback)
         : processor(audioProcessor),
-          surroundColour(std::move(surroundColourProvider)),
-          backdropImage(std::move(backgroundArtwork)),
-          backdropOpacity(std::move(backgroundOpacityProvider)),
+          paintSurround(std::move(surroundPainter)),
           showHelp(std::move(helpCallback)),
           grid(audioProcessor, sharedLookAndFeel, patternMenuLookAndFeel),
           targets(audioProcessor, showHelp)
     {
         setLookAndFeel(&sharedLookAndFeel);
+        patternMenuLookAndFeel.setThemePalette(sharedLookAndFeel.getThemePalette());
         addMouseListener(this, true);
         addAndMakeVisible(grid);
         addAndMakeVisible(targets);
@@ -2128,6 +2110,15 @@ public:
         update(shortGateLabel);
         update(longGateLabel);
     }
+    void refreshComponentTheme(const templateTheme::Palette& palette)
+    {
+        patternMenuLookAndFeel.setThemePalette(palette);
+        repaint();
+        grid.repaint();
+        targets.repaint();
+    }
+    bool isSequenceChooserActive() const noexcept { return sequenceChooserActive; }
+
     void timerTick()
     {
         updateSequencerControlEnablement();
@@ -2144,42 +2135,19 @@ public:
 
     void paint(juce::Graphics& graphics) override
     {
-        const auto surround = surroundColour != nullptr
-            ? surroundColour() : juce::Colour(0xff24292f);
-        graphics.setColour(surround);
-        graphics.fillRoundedRectangle(getLocalBounds().toFloat(), 12.0f);
-        // The artwork shares one image coordinate system with the main panel,
-        // but is clipped to this sequencer surround. The 8 px gap stays clear.
-        if (backdropImage.isValid() && backdropOpacity != nullptr)
-        {
-            const float opacity = backdropOpacity();
-            if (opacity > 0.0f)
-            {
-                graphics.saveState();
-                juce::Path clip;
-                clip.addRoundedRectangle(getLocalBounds().toFloat(), 12.0f);
-                graphics.reduceClipRegion(clip);
-                graphics.setOpacity(opacity);
-                // Main image is (8,52,910,470) in editor coordinates.
-                // Sequencer begins at (8,276): local image origin (0,-224).
-                graphics.drawImage(backdropImage,
-                    juce::Rectangle<float>(0.0f, -224.0f, 910.0f, 470.0f),
-                    juce::RectanglePlacement::fillDestination);
-                graphics.restoreState();
-            }
-        }
-        const auto panelColour = juce::Colour(0xff171b20);
-        const auto drawPanel = [&graphics, panelColour](juce::Rectangle<float> area)
+        paintSurround(graphics, getLocalBounds().toFloat(), 276.0f);
+        const auto panelColour = templateTheme::colour(processor.componentPalette(), templateTheme::sequencerPanelBackground);
+        const auto drawPanel = [this, &graphics, panelColour](juce::Rectangle<float> area)
         {
             graphics.setColour(panelColour);
             graphics.fillRoundedRectangle(area, 8.0f);
-            graphics.setColour(knobTrackColour);
+            graphics.setColour(templateTheme::ink(*this, knobTrackColour));
             graphics.drawRoundedRectangle(area, 8.0f, 1.0f);
         };
         drawPanel({ 10.0f, 10.0f, static_cast<float>(getWidth() - 20), 68.0f });
         drawPanel({ 10.0f, 84.0f, static_cast<float>(getWidth() - 20), 152.0f });
         graphics.setColour(sequencerControlsEnabled
-            ? knobLabelColour : knobLabelColour.darker(0.48f));
+            ? templateTheme::ink(*this, knobLabelColour) : templateTheme::ink(*this, knobLabelColour).darker(0.48f));
         graphics.setFont(juce::FontOptions(10.5f, juce::Font::bold));
         graphics.drawText("RATE", 243, 11, 60, 13,
                           juce::Justification::centred);
@@ -2452,7 +2420,9 @@ private:
 
     void configureSavedReset(DetentedSlider& slider, juce::String id)
     {
-        slider.getProperties().set("midiLearnId", id);
+        const bool hsl = id == "sequencerHue" || id == "sequencerSaturation" || id == "sequencerLuminance";
+        if (!hsl) slider.getProperties().set("midiLearnId", id);
+        else slider.getProperties().set("themeHsl", true);
         if (auto* parameter = processor.parameters.getParameter(id))
         {
             const auto initValue = parameter->convertFrom0to1(parameter->getDefaultValue());
@@ -2567,6 +2537,8 @@ private:
 
     void saveUserSequence()
     {
+        if (sequenceChooserActive) return;
+        sequenceChooserActive = true;
         sequenceFileChooser = std::make_unique<juce::FileChooser>(
             "Save Crusher User Sequence",
             CrusherAudioProcessor::getSequencesDirectory()
@@ -2579,6 +2551,7 @@ private:
             {
                 if (safeThis == nullptr)
                     return;
+                safeThis->sequenceChooserActive = false;
                 auto file = chooser.getResult();
                 if (file == juce::File())
                     return;
@@ -2615,9 +2588,7 @@ private:
     }
 
     CrusherAudioProcessor& processor;
-    std::function<juce::Colour()> surroundColour;
-    juce::Image backdropImage;
-    std::function<float()> backdropOpacity;
+    std::function<void(juce::Graphics&, juce::Rectangle<float>, float)> paintSurround;
     std::function<void(const juce::String&)> showHelp;
     LookAndFeel patternMenuLookAndFeel { true };
     StepGrid grid;
@@ -2670,6 +2641,7 @@ private:
     juce::Array<juce::File> userSequenceFiles;
     std::uint32_t sequenceSelectionRevision = 0;
     std::unique_ptr<juce::FileChooser> sequenceFileChooser;
+    bool sequenceChooserActive = false;
     juce::Colour accent { 0xff34d6c6 };
     int linkedRangeLength = crusher::sequencer::stepCount - 1;
     int displayedPolarityMode = -1;
@@ -2728,9 +2700,13 @@ void CrusherAudioProcessorEditor::ParameterDragLabel::setTargetAppearance(
 
     targetAssigned = assigned;
     targetAccent = accent;
-    setColour(juce::Label::textColourId,
-              targetAssigned ? targetAccent : knobLabelColour);
+    refreshThemeColour();
     repaint();
+}
+
+void CrusherAudioProcessorEditor::ParameterDragLabel::refreshThemeColour()
+{
+    setColour(juce::Label::textColourId, targetAssigned ? targetAccent : templateTheme::ink(*this, knobLabelColour));
 }
 
 void CrusherAudioProcessorEditor::ParameterDragLabel::paint(
@@ -2747,7 +2723,7 @@ void CrusherAudioProcessorEditor::ParameterDragLabel::paint(
         return;
     }
 
-    auto colour = targetAssigned ? targetAccent : knobLabelColour;
+    auto colour = targetAssigned ? targetAccent : templateTheme::ink(*this, knobLabelColour);
     if (! isEnabled())
         colour = colour.darker(0.42f);
 
@@ -2808,11 +2784,11 @@ void CrusherAudioProcessorEditor::FilterShapeButton::paintButton(
     juce::Graphics& g, bool highlighted, bool down)
 {
     const bool selected = getToggleState();
-    const auto fill = selected ? knobIndicatorColour.withAlpha(0.24f)
-        : juce::Colour(0xff1c2229);
+    const auto fill = selected ? templateTheme::ink(*this, knobIndicatorColour).withAlpha(0.24f)
+        : templateTheme::ink(*this, juce::Colour(0xff1c2229));
     g.setColour(highlighted || down ? fill.brighter(0.12f) : fill);
     g.fillRoundedRectangle(getLocalBounds().toFloat(), 2.6f);
-    g.setColour(selected ? knobIndicatorColour : knobTrackColour);
+    g.setColour(selected ? templateTheme::ink(*this, knobIndicatorColour) : templateTheme::ink(*this, knobTrackColour));
     g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f),
                            2.6f, selected ? 1.2f : 0.7f);
     juce::Path curve;
@@ -2837,7 +2813,7 @@ void CrusherAudioProcessorEditor::FilterShapeButton::paintButton(
         curve.quadraticTo(7.0f, 4.7f, 10.0f, 4.7f);
         curve.lineTo(14.2f, 4.7f);
     }
-    g.setColour(selected ? knobIndicatorColour : knobLabelColour);
+    g.setColour(selected ? templateTheme::ink(*this, knobIndicatorColour) : templateTheme::ink(*this, knobLabelColour));
     g.strokePath(curve, juce::PathStrokeType(1.35f,
         juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
@@ -2850,14 +2826,14 @@ public:
     void paint(juce::Graphics& g) override
     {
         const auto area = getLocalBounds().toFloat();
-        g.setColour(juce::Colour(0xff11171d));
+        g.setColour(templateTheme::ink(*this, juce::Colour(0xff11171d)));
         g.fillRoundedRectangle(area, 3.0f);
-        g.setColour(knobTrackColour);
+        g.setColour(templateTheme::ink(*this, knobTrackColour));
         g.drawRoundedRectangle(area.reduced(0.5f), 3.0f, 0.7f);
         const float value = juce::jlimit(0.0f, 1.0f, processor.getEnvelopeMeter());
         if (value > 0.00001f)
         {
-            g.setColour(knobIndicatorColour);
+            g.setColour(templateTheme::ink(*this, knobIndicatorColour));
             g.fillRoundedRectangle(area.reduced(2.0f).withWidth(
                 juce::jmax(0.0f, (area.getWidth() - 4.0f) * value)), 2.0f);
         }
@@ -2894,23 +2870,23 @@ public:
     void paint(juce::Graphics& g) override
     {
         auto area = graphArea();
-        g.setColour(juce::Colour(0xff11171d));
+        g.setColour(templateTheme::ink(*this, juce::Colour(0xff11171d)));
         g.fillRoundedRectangle(getLocalBounds().toFloat(), 4.0f);
-        g.setColour(juce::Colour(0xff39424a));
+        g.setColour(templateTheme::ink(*this, juce::Colour(0xff39424a)));
         g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), 4.0f, 1.0f);
         for (int n = -2; n <= 2; ++n)
         {
             const float y = area.getCentreY() - n * area.getHeight() / 6.0f;
-            g.setColour(n == 0 ? juce::Colour(0xff58605c) : juce::Colour(0xff29323b));
+            g.setColour(n == 0 ? templateTheme::ink(*this, juce::Colour(0xff58605c)) : templateTheme::ink(*this, juce::Colour(0xff29323b)));
             g.drawHorizontalLine(juce::roundToInt(y), area.getX(), area.getRight());
         }
         for (float hz : { 50.0f, 200.0f, 1000.0f, 5000.0f, 16000.0f })
         {
             const float x = xForFrequency(hz);
-            g.setColour(juce::Colour(0xff29323b));
+            g.setColour(templateTheme::ink(*this, juce::Colour(0xff29323b)));
             g.drawVerticalLine(juce::roundToInt(x), area.getY(), area.getBottom());
         }
-        g.setColour(juce::Colour(0xff7c8993));
+        g.setColour(templateTheme::ink(*this, juce::Colour(0xff7c8993)));
         g.setFont(juce::Font(juce::FontOptions(8.0f)));
         g.drawFittedText("20", juce::Rectangle<int>(juce::roundToInt(area.getX()),
             juce::roundToInt(area.getBottom()) + 1, 20, 11), juce::Justification::left, 1);
@@ -2937,7 +2913,7 @@ public:
             if (x == 0) response.startNewSubPath(position, y);
             else response.lineTo(position, y);
         }
-        g.setColour(knobIndicatorColour);
+        g.setColour(templateTheme::ink(*this, knobIndicatorColour));
         g.strokePath(response, juce::PathStrokeType(1.7f));
         constexpr std::array<juce::uint32, crusher::eq::bandCount> colours
             {{ 0xffe5b75e, 0xff66cfb2, 0xffb29bf2, 0xff6eafe4,
@@ -2947,7 +2923,7 @@ public:
             const auto b = displayBand(i);
             const juce::Point<float> point(xForFrequency(b.frequency), yForGain(b.gainDb));
             const float radius = i == selectedBand ? 6.1f : 4.6f;
-            g.setColour(juce::Colour(0xff171b20));
+            g.setColour(templateTheme::colour(processor.componentPalette(), templateTheme::mainPanelBackground));
             g.fillEllipse(point.x - radius - 1.3f, point.y - radius - 1.3f,
                 radius * 2.0f + 2.6f, radius * 2.0f + 2.6f);
             g.setColour(juce::Colour(colours[static_cast<size_t>(i)]));
@@ -3286,6 +3262,17 @@ CrusherAudioProcessorEditor::LookAndFeel::LookAndFeel(
               knobValueColour);
 }
 
+void CrusherAudioProcessorEditor::LookAndFeel::setThemePalette(const templateTheme::Palette& palette)
+{
+    componentPalette = &palette;
+    setColour(juce::Slider::textBoxTextColourId, templateTheme::colour(palette,templateTheme::value));
+    setColour(juce::PopupMenu::backgroundColourId, templateTheme::colour(palette,templateTheme::menuBackground));
+    setColour(juce::PopupMenu::textColourId, templateTheme::colour(palette,templateTheme::value));
+    setColour(juce::PopupMenu::highlightedBackgroundColourId, templateTheme::colour(palette,templateTheme::menuHighlight));
+    setColour(juce::PopupMenu::highlightedTextColourId, templateTheme::colour(palette,templateTheme::value));
+    setColour(juce::PopupMenu::headerTextColourId, templateTheme::colour(palette,templateTheme::value));
+}
+
 juce::Font CrusherAudioProcessorEditor::LookAndFeel::getPopupMenuFont()
 {
     auto font = juce::LookAndFeel_V4::getPopupMenuFont();
@@ -3339,10 +3326,12 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawRotarySlider(
                                            static_cast<float>(y + height) * 0.5f);
     const auto angle = startAngle + position * (endAngle - startAngle);
     const bool enabled = slider.isEnabled();
-    const auto trackColour = enabled ? knobTrackColour : juce::Colour(0xff25292e);
-    const auto bodyColour = enabled ? knobBodyColour : juce::Colour(0xff202328);
-    auto indicatorColour = enabled ? slider.findColour(juce::Slider::rotarySliderFillColourId)
-                                   : juce::Colour(0xff555b63);
+    const auto trackColour = enabled ? templateTheme::ink(*this, knobTrackColour) : templateTheme::ink(*this, juce::Colour(0xff25292e));
+    const auto bodyColour = enabled ? templateTheme::ink(*this, knobBodyColour) : templateTheme::ink(*this, juce::Colour(0xff202328));
+    auto indicatorColour = enabled ? (static_cast<bool>(slider.getProperties().getWithDefault("themeHsl", false))
+            ? slider.findColour(juce::Slider::rotarySliderFillColourId)
+            : templateTheme::ink(*this, slider.findColour(juce::Slider::rotarySliderFillColourId)))
+                                   : templateTheme::ink(*this, juce::Colour(0xff555b63));
 
     if (enabled && slider.isMouseOverOrDragging())
         indicatorColour = indicatorColour.brighter(0.10f);
@@ -3419,8 +3408,10 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawLinearSlider(
 
     const bool enabled = slider.isEnabled();
     const auto accent = enabled
-        ? slider.findColour(juce::Slider::rotarySliderFillColourId)
-        : juce::Colour(0xff555b63);
+        ? (static_cast<bool>(slider.getProperties().getWithDefault("themeHsl", false))
+            ? slider.findColour(juce::Slider::rotarySliderFillColourId)
+            : templateTheme::ink(*this, slider.findColour(juce::Slider::rotarySliderFillColourId)))
+        : templateTheme::ink(*this, juce::Colour(0xff555b63));
     if (style == juce::Slider::LinearHorizontal)
     {
         const float left = static_cast<float>(x + 1);
@@ -3428,8 +3419,8 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawLinearSlider(
         const float centreX = 0.5f * (left + right);
         const float centreY = static_cast<float>(y + height / 2);
         graphics.setColour(enabled
-            ? juce::Colour(0xffb5bac0).withAlpha(0.86f)
-            : juce::Colour(0xff555b63).withAlpha(0.58f));
+            ? templateTheme::ink(*this, juce::Colour(0xffb5bac0)).withAlpha(0.86f)
+            : templateTheme::ink(*this, juce::Colour(0xff555b63)).withAlpha(0.58f));
         graphics.drawLine(left, centreY, right, centreY, 1.25f);
         graphics.drawLine(centreX, centreY - 4.0f,
                           centreX, centreY + 4.0f, 1.0f);
@@ -3445,14 +3436,14 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawLinearSlider(
     const float bottom = static_cast<float>(y + height - 1);
     const float centreY = 0.5f * (top + bottom);
     graphics.setColour(enabled
-        ? knobTrackColour.withAlpha(0.90f)
-        : juce::Colour(0xff555b63).withAlpha(0.58f));
+        ? templateTheme::ink(*this, knobTrackColour).withAlpha(0.90f)
+        : templateTheme::ink(*this, juce::Colour(0xff555b63)).withAlpha(0.58f));
     graphics.drawLine(centreX, top, centreX, bottom, 1.25f);
     graphics.setColour(accent.withAlpha(enabled ? 0.92f : 0.42f));
     graphics.drawLine(centreX, centreY, centreX, sliderPosition, 2.6f);
     graphics.setColour(enabled
-        ? knobTrackColour.withAlpha(0.90f)
-        : juce::Colour(0xff555b63).withAlpha(0.58f));
+        ? templateTheme::ink(*this, knobTrackColour).withAlpha(0.90f)
+        : templateTheme::ink(*this, juce::Colour(0xff555b63)).withAlpha(0.58f));
     graphics.drawLine(centreX - 4.0f, centreY,
                       centreX + 4.0f, centreY, 1.0f);
     graphics.setColour(accent);
@@ -3466,6 +3457,7 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawToggleButton(
     bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown)
 {
     const auto bounds = button.getLocalBounds().toFloat();
+    const bool themeGearIcon = static_cast<bool>(button.getProperties().getWithDefault("themeGearIcon", false));
     const bool midiIcon = static_cast<bool>(button.getProperties().getWithDefault("midiLearnIcon", false));
     const bool yellowActive = static_cast<bool>(button.getProperties().getWithDefault("yellowActive", false));
     const bool ledOnly = static_cast<bool>(button.getProperties().getWithDefault("ledOnly", false));
@@ -3503,11 +3495,11 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawToggleButton(
         button.getProperties().getWithDefault("hasPowerLed", false));
     const bool active = button.getToggleState();
     const bool enabled = button.isEnabled();
-    auto activeColour = ledOnly ? juce::Colour(0xffff9363) : controlAccentColour;
+    auto activeColour = ledOnly ? templateTheme::ink(*this, juce::Colour(0xffff9363)) : templateTheme::ink(*this, controlAccentColour);
     const auto configuredColour = button.getProperties()
         .getWithDefault("activeColour", juce::var()).toString();
     if (configuredColour.isNotEmpty())
-        activeColour = juce::Colour::fromString(configuredColour);
+        activeColour = templateTheme::ink(*this, juce::Colour::fromString(configuredColour));
 
     if (shouldDrawButtonAsHighlighted)
         activeColour = activeColour.brighter(0.10f);
@@ -3521,14 +3513,14 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawToggleButton(
                             .withCentre(juce::Point<float>(9.0f,
                                                            bounds.getCentreY()));
         g.setColour(active ? activeColour.withAlpha(0.18f)
-                           : juce::Colour(0xff24282e));
+                           : templateTheme::ink(*this, juce::Colour(0xff24282e)));
         g.fillEllipse(dot.expanded(2.0f));
-        g.setColour(active ? activeColour : juce::Colour(0xff59616a));
+        g.setColour(active ? activeColour : templateTheme::ink(*this, juce::Colour(0xff59616a)));
         g.drawEllipse(dot, 1.2f);
         if (active)
             g.fillEllipse(dot.reduced(2.4f));
-        g.setColour(active ? knobValueColour.brighter(0.12f)
-                           : knobLabelColour);
+        g.setColour(active ? templateTheme::ink(*this, knobValueColour).brighter(0.12f)
+                           : templateTheme::ink(*this, knobLabelColour));
         g.setFont(juce::Font(juce::FontOptions(9.0f, juce::Font::bold)));
         g.drawText(button.getButtonText(),
                    button.getLocalBounds().withTrimmedLeft(18),
@@ -3541,16 +3533,16 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawToggleButton(
         // EQ/ENV use the theme-bar red. Other selectors, including PHAT,
         // retain their original yellow styling and 2.6px corners.
         const auto selectorColour = filterSelectorThemeRed
-            ? themeDistortionRed : knobIndicatorColour;
+            ? templateTheme::colour(getThemePalette(), templateTheme::effectTop) : templateTheme::ink(*this, knobIndicatorColour);
         const auto fill = active ? selectorColour.withAlpha(0.24f)
-                                 : juce::Colour(0xff1c2229);
+                                 : templateTheme::ink(*this, juce::Colour(0xff1c2229));
         g.setColour(shouldDrawButtonAsHighlighted || shouldDrawButtonAsDown
                         ? fill.brighter(0.12f) : fill);
         g.fillRoundedRectangle(bounds, 2.6f);
-        g.setColour(active ? selectorColour : knobTrackColour);
+        g.setColour(active ? selectorColour : templateTheme::ink(*this, knobTrackColour));
         g.drawRoundedRectangle(bounds.reduced(0.5f), 2.6f,
                                active ? 1.2f : 0.7f);
-        g.setColour(active ? selectorColour : knobLabelColour);
+        g.setColour(active ? selectorColour : templateTheme::ink(*this, knobLabelColour));
         g.setFont(juce::Font(juce::FontOptions(9.0f, juce::Font::bold)));
         auto textBounds = button.getLocalBounds();
         // Reserve the left 18px for the separate, clickable EQ/ENV LED.
@@ -3561,31 +3553,31 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawToggleButton(
         return;
     }
 
-    if (snowflakeIcon || listIcon || presetArrowDirection != 0
+    if (snowflakeIcon || listIcon || themeGearIcon || presetArrowDirection != 0
         || saveIcon || saveAsIcon || folderIcon || rangeLinkIcon
         || midiIcon || randomIcon || mixLockIcon || standardTextButton)
     {
         const auto buttonBounds = bounds.reduced(0.5f);
         if (! mixLockIcon)
         {
-            g.setColour(active && enabled ? (yellowActive ? juce::Colour(0xff47432c) : activeColour.darker(0.32f))
-                                         : juce::Colour(0xff242a30));
+            g.setColour(active && enabled ? (yellowActive ? templateTheme::ink(*this, juce::Colour(0xff47432c)) : activeColour.darker(0.32f))
+                                         : templateTheme::ink(*this, juce::Colour(0xff242a30)));
             g.fillRoundedRectangle(buttonBounds, 3.0f);
-            g.setColour(active && enabled ? (yellowActive ? knobIndicatorColour : activeColour.brighter(0.12f))
+            g.setColour(active && enabled ? (yellowActive ? templateTheme::ink(*this, knobIndicatorColour) : activeColour.brighter(0.12f))
                                          : (shouldDrawButtonAsHighlighted
-                                                ? knobLabelColour
-                                                : juce::Colour(0xff59616a)));
+                                                ? templateTheme::ink(*this, knobLabelColour)
+                                                : templateTheme::ink(*this, juce::Colour(0xff59616a))));
             g.drawRoundedRectangle(buttonBounds, 3.0f, 1.0f);
         }
 
         const auto iconColour = mixLockIcon
             ? (active && enabled ? activeColour
-                                 : juce::Colour(0xff69717b))
+                                 : templateTheme::ink(*this, juce::Colour(0xff69717b)))
             : presetArrowDirection != 0
-            ? knobIndicatorColour.withAlpha(enabled ? 0.9f : 0.2f)
+            ? templateTheme::ink(*this, knobIndicatorColour).withAlpha(enabled ? 0.9f : 0.2f)
             : (enabled
-                   ? (active ? (yellowActive ? knobIndicatorColour.brighter(0.12f) : juce::Colours::white) : knobValueColour)
-                   : knobLabelColour.darker(0.45f));
+                   ? (active ? (yellowActive ? templateTheme::ink(*this, knobIndicatorColour).brighter(0.12f) : juce::Colours::white) : templateTheme::ink(*this, knobValueColour))
+                   : templateTheme::ink(*this, knobLabelColour).darker(0.45f));
         g.setColour(iconColour);
         if (mixLockIcon)
         {
@@ -3596,13 +3588,13 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawToggleButton(
                 .withCentre(centre.translated(0.0f, -2.0f));
             g.drawRoundedRectangle(shackle, 3.5f, 1.5f);
             g.fillRoundedRectangle(body, 1.5f);
-            g.setColour(juce::Colour(0xff242a30));
+            g.setColour(templateTheme::ink(*this, juce::Colour(0xff242a30)));
             g.fillEllipse(centre.x - 1.0f, centre.y + 1.0f,
                           2.0f, 2.0f);
         }
         else if (midiIcon)
         {
-            crusher::artwork::drawMidiLearnIcon(g, bounds, knobLabelColour);
+            crusher::artwork::drawMidiLearnIcon(g, bounds, templateTheme::ink(*this, knobLabelColour));
         }
         else if (randomIcon)
         {
@@ -3660,6 +3652,10 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawToggleButton(
             }
             g.fillEllipse(centre.x - 1.25f, centre.y - 1.25f, 2.5f, 2.5f);
         }
+        else if (themeGearIcon)
+        {
+            templateTheme::drawGearIcon(g, bounds);
+        }
         else if (listIcon)
         {
             const float left = bounds.getX() + bounds.getWidth() * 0.26f;
@@ -3716,7 +3712,7 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawToggleButton(
             g.drawRoundedRectangle(icon, 1.5f, 1.4f);
             g.fillRect(icon.getX() + 3.0f, icon.getY(),
                        icon.getWidth() - 6.0f, 5.0f);
-            g.setColour(juce::Colour(0xff242a30));
+            g.setColour(templateTheme::ink(*this, juce::Colour(0xff242a30)));
             g.fillRect(icon.getX() + 5.0f, icon.getY() + 1.0f,
                        icon.getWidth() - 9.0f, 3.0f);
             g.setColour(iconColour);
@@ -3770,19 +3766,19 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawToggleButton(
     {
         const auto disabledActiveColour = activeColour.darker(0.72f);
         g.setColour(enabled
-            ? (active ? activeColour : juce::Colour(0xff343940))
-            : (active ? disabledActiveColour : juce::Colour(0xff282c31)));
+            ? (active ? activeColour : templateTheme::ink(*this, juce::Colour(0xff343940)))
+            : (active ? disabledActiveColour : templateTheme::ink(*this, juce::Colour(0xff282c31))));
         g.fillEllipse(ledBounds);
         g.setColour(enabled
-            ? (active ? activeColour.brighter(0.30f) : juce::Colour(0xff596069))
+            ? (active ? activeColour.brighter(0.30f) : templateTheme::ink(*this, juce::Colour(0xff596069)))
             : (active ? disabledActiveColour.brighter(0.12f)
-                      : juce::Colour(0xff41474e)));
+                      : templateTheme::ink(*this, juce::Colour(0xff41474e))));
         g.drawEllipse(ledBounds, 1.0f);
         if (button.getButtonText().isNotEmpty())
         {
             g.setColour(enabled
-                ? (active ? juce::Colour(0xff17201b) : knobValueColour)
-                : knobValueColour.darker(0.45f));
+                ? (active ? templateTheme::ink(*this, juce::Colour(0xff17201b)) : templateTheme::ink(*this, knobValueColour))
+                : templateTheme::ink(*this, knobValueColour).darker(0.45f));
             g.setFont(juce::Font(juce::FontOptions(8.0f, juce::Font::bold)));
             g.drawText(button.getButtonText(), ledBounds.toNearestInt(),
                        juce::Justification::centred, false);
@@ -3792,9 +3788,9 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawToggleButton(
 
     if (ledOnly)
     {
-        g.setColour(juce::Colour(0xff24282e));
+        g.setColour(templateTheme::ink(*this, juce::Colour(0xff24282e)));
         g.fillEllipse(ledBounds);
-        g.setColour(active ? activeColour : juce::Colour(0xff69717b));
+        g.setColour(active ? activeColour : templateTheme::ink(*this, juce::Colour(0xff69717b)));
         g.drawEllipse(ledBounds, 1.0f);
 
         const float iconRadius = diameter * 0.285f;
@@ -3812,14 +3808,14 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawToggleButton(
         return;
     }
 
-    g.setColour(active ? activeColour : juce::Colour(0xff343940));
+    g.setColour(active ? activeColour : templateTheme::ink(*this, juce::Colour(0xff343940)));
     g.fillEllipse(ledBounds);
-    g.setColour(active ? activeColour.brighter(0.30f) : juce::Colour(0xff596069));
+    g.setColour(active ? activeColour.brighter(0.30f) : templateTheme::ink(*this, juce::Colour(0xff596069)));
     g.drawEllipse(ledBounds, 1.0f);
 
     g.setColour(button.isEnabled()
         ? button.findColour(juce::ToggleButton::textColourId)
-        : knobLabelColour.darker(0.35f));
+        : templateTheme::ink(*this, knobLabelColour).darker(0.35f));
     g.setFont(toggleFont);
     const int textX = juce::roundToInt(fixedLedCentreX >= 0.0f
         ? centre.x + diameter * 0.5f + 5.0f
@@ -3845,8 +3841,8 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawPopupMenuItem(
 void CrusherAudioProcessorEditor::LookAndFeel::drawPopupMenuBackground(
     juce::Graphics& g, int width, int height)
 {
-    g.fillAll(juce::Colour(0xff14181d));
-    g.setColour(popupBorderColour);
+    g.fillAll(templateTheme::colour(getThemePalette(), templateTheme::menuBackground));
+    g.setColour(getPopupBorderColour());
     g.drawRect(0, 0, width, height, 2);
 }
 
@@ -3950,7 +3946,7 @@ public:
     {
         for (const auto& target : targets)
         {
-            const auto colour = target.armed ? juce::Colour(0xffffd46a) : juce::Colour(0xff69bfff);
+            const auto colour = target.armed ? templateTheme::ink(*this, juce::Colour(0xffffd46a)) : templateTheme::ink(*this, juce::Colour(0xff69bfff));
             g.setColour(colour.withAlpha(target.cc >= 0 || target.armed ? 1.0f : 0.7f));
             if (target.circle) g.drawEllipse(target.bounds, 1.5f);
             else g.drawRoundedRectangle(target.bounds, 2.0f, 1.3f);
@@ -3958,9 +3954,9 @@ public:
             {
                 const auto badge = juce::Rectangle<float>(22.0f, 12.0f).withCentre(
                     { target.bounds.getCentreX(), target.bounds.getBottom() - 3.0f });
-                g.setColour(juce::Colour(0xff316b9f));
+                g.setColour(templateTheme::ink(*this, juce::Colour(0xff316b9f)));
                 g.fillRoundedRectangle(badge, 3.0f);
-                g.setColour(juce::Colour(0xffa8d8ff));
+                g.setColour(templateTheme::ink(*this, juce::Colour(0xffa8d8ff)));
                 g.drawRoundedRectangle(badge, 3.0f, 0.8f);
                 g.setColour(juce::Colours::white);
                 g.setFont(juce::FontOptions(9.0f, juce::Font::bold));
@@ -4026,6 +4022,8 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
         BinaryData::crusher_background_jpg,
         static_cast<size_t>(BinaryData::crusher_background_jpgSize));
 #endif
+    lookAndFeel.setThemePalette(processor.componentPalette());
+    zoomMenuLookAndFeel.setThemePalette(processor.componentPalette());
     setLookAndFeel(&lookAndFeel);
     addAndMakeVisible(content);
     content.addMouseListener(this, true);
@@ -4033,9 +4031,8 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
     // A dedicated popup target matches the painted logo and consumes its close click.
     logoHitTarget.setMouseCursor(juce::MouseCursor::PointingHandCursor);
     content.addAndMakeVisible(logoHitTarget);
-    zoomMenuLookAndFeel.setColour(juce::PopupMenu::headerTextColourId, juce::Colours::white);
 
-    versionLabel.setText("v1.48.1", juce::dontSendNotification);
+    versionLabel.setText("v1.49.0", juce::dontSendNotification);
     versionLabel.setJustificationType(juce::Justification::centred);
     versionLabel.setColour(juce::Label::textColourId, knobIndicatorColour);
     versionLabel.setFont(juce::Font(juce::FontOptions(8.5f,
@@ -4192,7 +4189,7 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
     outputDial->slider.setDoubleClickReturnValue(true, 0.0);
     themeDial = addDial(
         "", "THEME",
-        "Left: background image; centre: charcoal; right: muted distortion red.",
+        "Blend artwork, the panel gradient and effect colour.",
         false);
     themeDial->label.setJustificationType(juce::Justification::centred);
     themeDial->slider.setRange(0.0, 100.0, 0.1);
@@ -4205,7 +4202,7 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
     themeDial->slider.onValueChange = [this]
     {
         information.setText(
-            "THEME | Left: image; centre: charcoal; right: muted red.",
+            "THEME | Blend artwork, the panel gradient and effect colour.",
             juce::dontSendNotification);
         repaint();
         if (sequencerPanel != nullptr)
@@ -4714,6 +4711,21 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
                 juce::dontSendNotification);
     };
 
+    componentThemeEditor = std::make_unique<templateTheme::ComponentThemeEditor>(*this,
+        processor.componentPalette(), processor.componentThemeFile(), processor.componentThemeSettings(),
+        [this] { refreshComponentTheme(); },
+        [this](const juce::String& message) { information.setText(message, juce::dontSendNotification); },
+        [this](bool visible) { componentThemeButton.setToggleState(visible, juce::dontSendNotification); });
+    componentThemeButton.setName("Theme Editor");
+    componentThemeButton.setTooltip("THEME EDITOR | Customise and share the component colour palette.");
+    componentThemeButton.setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    componentThemeButton.getProperties().set("themeGearIcon", true);
+    componentThemeButton.getProperties().set("yellowActive", true);
+    componentThemeButton.getProperties().set("activeColour", presetAccentColour.toString());
+    componentThemeButton.setClickingTogglesState(false);
+    componentThemeButton.onClick = [this] { componentThemeEditor->show(!componentThemeEditor->isVisible()); };
+    content.addAndMakeVisible(componentThemeButton);
+
     midiLearnButton.setName("MIDI LEARN");
     midiLearnButton.setTooltip("Click a highlighted control, then move a MIDI CC controller; right-click to clear its assignment.");
     midiLearnButton.setClickingTogglesState(true);
@@ -4744,12 +4756,8 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
 
     sequencerPanel = std::make_unique<SequencerPanel>(
         processor, lookAndFeel,
-        [this] { return panelColour(1); },
-        themeBackdrop,
-        [this] {
-            return themeImageOpacity(themeDial != nullptr
-                ? themeDial->slider.getValue() : 50.0);
-        },
+        [this](juce::Graphics& g, juce::Rectangle<float> area, float globalY)
+        { paintPanelSurround(g, area, globalY); },
         [this](const juce::String& helpText)
         {
             information.setText(formatControlHelp(helpText),
@@ -4794,6 +4802,7 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
     midiLearnOverlay = std::make_unique<MidiLearnOverlay>(*this);
     content.addChildComponent(*midiLearnOverlay);
     midiLearnOverlay->setVisible(false);
+    refreshComponentTheme();
     startTimerHz(30);
 }
 
@@ -4801,6 +4810,7 @@ CrusherAudioProcessorEditor::~CrusherAudioProcessorEditor()
 {
     closingEditor = true;
     stopTimer();
+    componentThemeEditor.reset();
     juce::PopupMenu::dismissAllActiveMenus();
     presetFileChooser.reset();
     if (presetOverwriteWindow != nullptr)
@@ -4898,7 +4908,7 @@ void CrusherAudioProcessorEditor::showZoomMenu()
     const int currentPercent = juce::roundToInt(
         100.0f * static_cast<float>(getWidth())
                / static_cast<float>(designWidth));
-    zoomMenuLookAndFeel.setPopupBorderColour(lookAndFeel.getPopupBorderColour());
+    zoomMenuLookAndFeel.setPopupBorderColour(themeDistortionRed);
     menu.setLookAndFeel(&zoomMenuLookAndFeel);
     menu.addSectionHeader("GUI Zoom");
     for (const int percent : { 75, 100, 125, 150, 175, 200,
@@ -5064,11 +5074,91 @@ juce::Colour CrusherAudioProcessorEditor::filterAccent(int filterIndex) const
     return filterColourForId(filterIndex, 0);
 }
 
-juce::Colour CrusherAudioProcessorEditor::panelColour(int filterIndex) const
+void CrusherAudioProcessorEditor::refreshComponentTheme()
 {
-    juce::ignoreUnused(filterIndex);
-    return themeSolidColour(themeDial != nullptr
-        ? themeDial->slider.getValue() : 50.0);
+    const auto& palette = processor.componentPalette();
+    lookAndFeel.setThemePalette(palette);
+    zoomMenuLookAndFeel.setThemePalette(palette);
+    if (sequencerPanel != nullptr) sequencerPanel->refreshComponentTheme(palette);
+    const auto apply = [&](const auto& self, juce::Component& component) -> void
+    {
+        const auto update = [&](int id)
+        {
+            if (!component.isColourSpecified(id)) return;
+            const juce::Identifier key("themeFactory_" + juce::String(id));
+            auto& properties = component.getProperties();
+            if (!properties.contains(key)) properties.set(key, component.findColour(id).toString());
+            const auto base = juce::Colour::fromString(properties[key].toString());
+            component.setColour(id,templateTheme::mapColour(palette,base));
+        };
+        if (auto* label = dynamic_cast<ParameterDragLabel*>(&component)) label->refreshThemeColour();
+        else if (dynamic_cast<juce::Label*>(&component) != nullptr)
+        {
+            update(juce::Label::textColourId); update(juce::Label::backgroundColourId); update(juce::Label::outlineColourId);
+        }
+        if (dynamic_cast<juce::Slider*>(&component) != nullptr)
+        {
+            update(juce::Slider::textBoxTextColourId); update(juce::Slider::textBoxBackgroundColourId); update(juce::Slider::textBoxOutlineColourId);
+        }
+        else if (dynamic_cast<juce::ComboBox*>(&component) != nullptr)
+        {
+            update(juce::ComboBox::backgroundColourId); update(juce::ComboBox::textColourId);
+            update(juce::ComboBox::outlineColourId); update(juce::ComboBox::arrowColourId);
+        }
+        else
+        {
+            if (dynamic_cast<juce::ToggleButton*>(&component) != nullptr) update(juce::ToggleButton::textColourId);
+            if (dynamic_cast<juce::ListBox*>(&component) != nullptr)
+            { update(juce::ListBox::backgroundColourId); update(juce::ListBox::outlineColourId); }
+            else if (dynamic_cast<juce::TreeView*>(&component) != nullptr)
+            { update(juce::TreeView::backgroundColourId); update(juce::TreeView::linesColourId); }
+            else
+                for (int i=0;i<component.getNumChildComponents();++i) self(self,*component.getChildComponent(i));
+        }
+        component.repaint();
+    };
+    apply(apply,content);
+    repaint();
+}
+
+juce::Colour CrusherAudioProcessorEditor::colourBarColour() const
+{
+    // The bar and target depth dials use the exact rightmost gradient top.
+    return templateTheme::colour(processor.componentPalette(), templateTheme::effectTop);
+}
+
+void CrusherAudioProcessorEditor::paintPanelSurround(
+    juce::Graphics& g, juce::Rectangle<float> area, float globalY) const
+{
+    const float theme = themeDial != nullptr
+        ? juce::jlimit(0.0f, 1.0f, static_cast<float>(themeDial->slider.getValue() * 0.01))
+        : 0.5f;
+    const auto& palette = processor.componentPalette();
+    const auto top = templateTheme::colour(palette, templateTheme::surroundTop);
+    const auto bottom = templateTheme::colour(palette, templateTheme::surroundBottom);
+    const auto rightTop = colourBarColour();
+    const auto rightBottom = templateTheme::colour(palette, templateTheme::effectBottom);
+    const float amount = juce::jmax(0.0f, 2.0f * theme - 1.0f);
+    // One fixed vertical gradient across both surrounds, including the midpoint.
+    // Blend the endpoints, not the local panel coordinates; leave the gap untouched.
+    g.setGradientFill(juce::ColourGradient(
+        top.interpolatedWith(rightTop, amount), 0.0f, 52.0f - globalY,
+        bottom.interpolatedWith(rightBottom, amount), 0.0f,
+        static_cast<float>(expandedDesignHeight - 8) - globalY, false));
+    g.fillRoundedRectangle(area, 12.0f);
+    if (theme < 0.5f && themeBackdrop.isValid())
+    {
+        juce::Graphics::ScopedSaveState state(g);
+        juce::Path clip;
+        clip.addRoundedRectangle(area, 12.0f);
+        g.reduceClipRegion(clip);
+        g.setOpacity(1.0f - 2.0f * theme);
+        // Fixed expanded-editor mapping, independently clipped in each surround.
+        g.drawImage(themeBackdrop, juce::roundToInt(area.getX()),
+                    juce::roundToInt(52.0f - globalY), designWidth - 16,
+                    expandedDesignHeight - 8 - 52,
+                    0, 0, themeBackdrop.getWidth(), themeBackdrop.getHeight());
+    }
 }
 
 void CrusherAudioProcessorEditor::updateContextSensitiveHelp()
@@ -6353,7 +6443,7 @@ void CrusherAudioProcessorEditor::showPresetQuickMenu()
     const auto safeThis = juce::Component::SafePointer<
         CrusherAudioProcessorEditor>(this);
     auto quickList = std::make_unique<PresetPopupList>(
-        files, currentPresetFile,
+        files, currentPresetFile, processor.componentPalette(),
         [safeThis](const juce::File& file)
         {
             if (auto* editor = safeThis.getComponent())
@@ -6397,7 +6487,7 @@ void CrusherAudioProcessorEditor::paintListBoxItem(
                              && column == selectedPresetBrowserColumn;
         if (isSelected)
         {
-            g.setColour(presetAccentColour.withAlpha(0.30f));
+            g.setColour(templateTheme::ink(*this, presetAccentColour).withAlpha(0.30f));
             g.fillRoundedRectangle(static_cast<float>(cellX + 2), 1.0f,
                                    static_cast<float>(cellWidth - 4),
                                    static_cast<float>(height - 2), 3.0f);
@@ -6405,12 +6495,12 @@ void CrusherAudioProcessorEditor::paintListBoxItem(
 
         const bool isCurrent = file == currentPresetFile;
         const bool isFavourite = isPresetFavourite(file);
-        g.setColour(isFavourite ? knobIndicatorColour
-                                : knobLabelColour.darker(0.25f));
+        g.setColour(isFavourite ? templateTheme::ink(*this, knobIndicatorColour)
+                                : templateTheme::ink(*this, knobLabelColour).darker(0.25f));
         g.fillPath(makeStarPath({ static_cast<float>(cellX + 7),
                                  static_cast<float>(height) * 0.5f - 5.0f,
                                  10.0f, 10.0f }));
-        g.setColour(isCurrent ? knobIndicatorColour : knobValueColour);
+        g.setColour(isCurrent ? templateTheme::ink(*this, knobIndicatorColour) : templateTheme::ink(*this, knobValueColour));
         g.setFont(juce::Font(juce::FontOptions(
             11.0f, isCurrent ? juce::Font::bold : juce::Font::plain)));
         g.drawFittedText(file.getFileNameWithoutExtension(), cellX + 24, 0,
@@ -6418,7 +6508,7 @@ void CrusherAudioProcessorEditor::paintListBoxItem(
                          juce::Justification::centredLeft, 1);
         if (isCurrent)
         {
-            g.setColour(knobIndicatorColour);
+            g.setColour(templateTheme::ink(*this, knobIndicatorColour));
             g.fillEllipse(static_cast<float>(cellX + cellWidth - 18),
                           static_cast<float>(height) * 0.5f - 3.0f,
                           6.0f, 6.0f);
@@ -6638,6 +6728,8 @@ void CrusherAudioProcessorEditor::showPresetSaveAs()
         "*" + juce::String(presetFileExtension), true, false, this);
     const auto safeThis = juce::Component::SafePointer<
         CrusherAudioProcessorEditor>(this);
+    presetChooserActive = true;
+    if (componentThemeEditor != nullptr) componentThemeEditor->setExternalDialogActive(true);
     presetFileChooser->launchAsync(
         juce::FileBrowserComponent::saveMode
             | juce::FileBrowserComponent::canSelectFiles,
@@ -6647,6 +6739,7 @@ void CrusherAudioProcessorEditor::showPresetSaveAs()
             if (editor == nullptr || editor->closingEditor)
                 return;
 
+            editor->presetChooserActive = false;
             auto file = chooser.getResult();
             if (file == juce::File())
                 return;
@@ -6672,7 +6765,7 @@ void CrusherAudioProcessorEditor::showPresetSaveAs()
 void CrusherAudioProcessorEditor::paint(juce::Graphics& g)
 {
     const int designHeight = activeDesignHeight();
-    g.fillAll(juce::Colour(0xff1b2026));
+    g.fillAll(templateTheme::ink(*this, juce::Colour(0xff1b2026)));
     const float scale = juce::jmin(
         static_cast<float>(getWidth()) / static_cast<float>(designWidth),
         static_cast<float>(getHeight()) / static_cast<float>(designHeight));
@@ -6686,40 +6779,21 @@ void CrusherAudioProcessorEditor::paint(juce::Graphics& g)
 
     const double themeValue = themeDial != nullptr
         ? themeDial->slider.getValue() : 50.0;
-    g.setColour(themeSolidColour(themeValue));
-    g.fillRoundedRectangle(8.0f, 52.0f,
-                           static_cast<float>(designWidth - 16), 216.0f,
-                           12.0f);
-    // Same 926x530 artwork coordinates as the sequencer: paint only inside
-    // the top surround, leaving all dark control panels and the gap opaque.
-    const float imageOpacity = themeImageOpacity(themeValue);
-    if (themeBackdrop.isValid() && imageOpacity > 0.0f)
-    {
-        g.saveState();
-        juce::Path clip;
-        clip.addRoundedRectangle(8.0f, 52.0f,
-            static_cast<float>(designWidth - 16), 216.0f, 12.0f);
-        g.reduceClipRegion(clip);
-        g.setOpacity(imageOpacity);
-        g.drawImage(themeBackdrop,
-            juce::Rectangle<float>(8.0f, 52.0f, 910.0f, 470.0f),
-            juce::RectanglePlacement::fillDestination);
-        g.restoreState();
-    }
+    paintPanelSurround(g, {8.0f, 52.0f, static_cast<float>(designWidth - 16), 216.0f}, 0.0f);
 
-    const auto drawControlPanel = [&g](float x, float y,
+    const auto drawControlPanel = [this, &g](float x, float y,
                                        float width, float height)
     {
-        g.setColour(juce::Colour(0xff171b20));
+        g.setColour(templateTheme::colour(processor.componentPalette(), templateTheme::mainPanelBackground));
         g.fillRoundedRectangle(x, y, width, height, 8.0f);
-        g.setColour(knobTrackColour);
+        g.setColour(templateTheme::ink(*this, knobTrackColour));
         g.drawRoundedRectangle(x, y, width, height, 8.0f, 1.0f);
     };
 
     if (presetBrowserOpen)
     {
         drawControlPanel(18.0f, 62.0f, 890.0f, 196.0f);
-        g.setColour(knobTrackColour);
+        g.setColour(templateTheme::ink(*this, knobTrackColour));
         g.drawLine(288.0f, 70.0f, 288.0f, 250.0f, 1.0f);
     }
     else
@@ -6743,7 +6817,7 @@ void CrusherAudioProcessorEditor::paint(juce::Graphics& g)
 
     const juce::Rectangle<float> typeStrip(
         18.0f, 53.0f, static_cast<float>(designWidth - 36), 7.0f);
-    g.setColour(themeDistortionRed.withAlpha(static_cast<float>(1.0 - std::abs(themeValue - 50.0) / 50.0)));
+    g.setColour(colourBarColour().withAlpha(static_cast<float>(1.0 - std::abs(themeValue - 50.0) / 50.0)));
     g.fillRoundedRectangle(typeStrip, 3.5f);
 
     if (logoDrawable != nullptr)
@@ -7029,10 +7103,11 @@ void CrusherAudioProcessorEditor::resized()
     versionLabel.setBounds(designWidth - 61, 2, 58, 12);
     distortionTypeLabel.setBounds(348, 17, 54, 20);
     distortionTypeBox.setBounds(402, 13, 106, 26);
-    currentPresetLabel.setBounds(632, 13, 94, 26);
-    previousPresetButton.setBounds(726, 13, 21, 26);
-    nextPresetButton.setBounds(747, 13, 21, 26);
-    presetBrowserButton.setBounds(774, 13, 26, 26);
+    currentPresetLabel.setBounds(614, 13, 94, 26);
+    previousPresetButton.setBounds(708, 13, 21, 26);
+    nextPresetButton.setBounds(729, 13, 21, 26);
+    presetBrowserButton.setBounds(756, 13, 26, 26);
+    componentThemeButton.setBounds(presetBrowserButton.getRight() + 6, 13, 26, 26);
     if (themeDial != nullptr)
     {
         themeDial->label.setBounds(designWidth - 118, 2, 58, 12);
@@ -7089,6 +7164,10 @@ void CrusherAudioProcessorEditor::resized()
 
 void CrusherAudioProcessorEditor::timerCallback()
 {
+    if (componentThemeEditor != nullptr)
+        componentThemeEditor->setExternalDialogActive(presetChooserActive || presetOverwriteWindow != nullptr
+            || presetDeleteWindow != nullptr || presetFolderNameWindow != nullptr
+            || (sequencerPanel != nullptr && sequencerPanel->isSequenceChooserActive()));
     const bool leftKeyDown = isShowing()
         && juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::leftKey);
     const bool rightKeyDown = isShowing()

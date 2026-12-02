@@ -92,10 +92,14 @@ All five new controls are saved, automated and available to the existing sequenc
 
 ## THEME and optional background artwork
 
-- The horizontal colour strip uses **muted distortion red (#8e414b)**, fully opaque at THEME 50% and fading to transparent towards either endpoint. Menu borders use that same red regardless of distortion type. THEME is bipolar: **0%** shows the full background graphic, **50%** is plain charcoal (no graphic), and **100%** is solid muted distortion red. Positions between the endpoints fade continuously; double-click THEME to return to 50%.
-- To use custom artwork, place a JPEG named **`crusher_background.jpg`** in `_Projects\Crusher\Resources` beside your existing `logo.png`, then rebuild by double-clicking `- Build.bat`. The image is optional; if missing, the plugin still builds and the left half of THEME uses plain charcoal. The selected image is embedded into the VST3 at build time, so changing the JPG requires another build.
+- THEME is bipolar: **0%** shows the background graphic, **50%** shows the centre gradient, and **100%** shows the right gradient. Both gradients have independently editable endpoints. The horizontal colour strip uses the right-gradient top colour, fully opaque at 50% and fading towards either endpoint. Menu borders use the separate effect-accent colour (factory muted red #8e414b). Double-click THEME to return to 50%.
+- To use custom artwork, place a JPEG named **`crusher_background.jpg`** in `_Projects\Crusher\Resources` beside your existing `logo.png`, then rebuild by double-clicking `- Build.bat`. The image is optional; if missing, the plugin still builds and the left half of THEME uses the centre gradient. The selected image is embedded into the VST3 at build time, so changing the JPG requires another build.
 - The artwork appears **only in the coloured surround** behind the main effect controls and sequencer. The dark control panels remain opaque, and the gap between the two sections is never covered. One image coordinate system spans both sections; a roughly **910 × 470** pixel artwork suits the reference layout (other image sizes are proportionally cropped to fill).
 - The development source ZIP deliberately excludes the entire `Resources` folder. Keep your own logo, background and screenshots in place. The required logo must be named `logo.png`; the background JPEG is optional.
+
+### Component theme editor
+
+The gear next to the preset browser opens the Template v0.1.32 floating theme editor. Select a component swatch, edit its colour, copy/paste colours with the right-click menu, reset a colour or all colours, and Load / Save / Save As shareable `.theme` files. Set as Default writes `Crusher_Data/Settings/Theme.xml` for new instances; theme files are initially browsed in `Themes`. A writable AppData settings folder is used as a theme-only fallback. The 40-role palette uses the same theme-file schema as Template v0.1.32; all roles must be present. The live palette survives editor closure but is independent of DAW state and effect presets. THEME blends the artwork, centre gradient and right gradient; the right gradient top also controls the colour bar and target depth rings/arcs. HUE/SAT/LUM remain independent, including their resets and colour lock, and are not MIDI Learn targets.
 
 ## Control resets and MIDI Learn
 
@@ -111,7 +115,7 @@ All five new controls are saved, automated and available to the existing sequenc
 - **Waveform MIDI Learn:** WAVEFORM and USER have rectangular Learn outlines and bottom-centred CC badges. Incoming CC values select from the 14 built-in waves or the naturally sorted user sequence files. Empty USER lists do nothing; the file list is refreshed when required by MIDI selection. Repeated selections do not reload the pattern. Actions run on the processor's message-thread timer, including with the editor closed. Dropdown text and step graph update when the editor is visible. One 7-bit CC can address at most 128 distinct selections. The shared stepped mouse-wheel behaviour is retained.
 - **STEPS / GATE MIDI nudges:** In MIDI Learn, select either arrow of the STEPS or GATE pair and turn an absolute CC encoder or knob. Each pair shares one independent assignment. Learning establishes the starting position without moving the pattern; each subsequent CC unit rotates its 32 cells by one position, wrapping around the ends. The first received CC position establishes the baseline for a restored mapping. Assignments work with the editor closed; relative/endless 1/127 encoders must be configured to send absolute positions. Mouse arrows continue to move one cell.
 - **Preset browser:** SAVE and SAVE AS ask for confirmation before overwriting an existing preset. Right-click a preset for Copy, Paste, separator and Delete. Delete requires confirmation and moves the file to the system Recycle Bin or Trash; it does not reset the current sound.
-- **Sequencer targets:** The depth ring and amount arc use the same red accent as the THEME colour bar. LED-label and Amp radio hit areas end at the visible LED/text span.
+- **Sequencer targets:** The depth ring and amount arc use the same right-gradient top colour as the THEME colour bar. LED-label and Amp radio hit areas end at the visible LED/text span.
 
 - Expand the 32-step sequencer with the SEQ control. It retains 16 modulated parameter-target slots, drag-to-target assignment, Gate controls and host-sync options.
 - Drag the name of a contextual control, the shared distortion OUTPUT label, or an existing supported parameter label to a target slot. The shared STEREO/MONO choice is host-automatable but is not a sequencer target.
@@ -123,7 +127,7 @@ All five new controls are saved, automated and available to the existing sequenc
 ## Identity and storage
 
 - Project/output: `Crusher`, VST3 binary `Crusher.vst3`
-- Version: `1.48.1`; manufacturer `sl23`; plugin code `cru1`; bundle ID `com.sl23.crusher`
+- Version: `1.49.0`; manufacturer `sl23`; plugin code `cru1`; bundle ID `com.sl23.crusher`
 - State root: `CrusherParameters`, schema version **3**
 - Presets: `.crusherpreset`; sequences: `.crusherseq` (`CrusherSequence` state root)
 - Portable data: **`Crusher_Data`** beside the installed VST3 when needed; the build does not create this directory.

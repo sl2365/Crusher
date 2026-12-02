@@ -1,5 +1,11 @@
 # Crusher Changelog
 
+## v1.49.0 — Component theme editor (2026-12-02)
+
+- Port the Template v0.1.32 floating component theme editor, gear icon, palette persistence and linked gradient/bar/target colours, using Crusher’s red factory accent.
+- Exclude sequencer HUE/SAT/LUM from MIDI Learn, including previously stored mappings. Preserve HSL automation, resets and colour lock.
+- Keep all audio algorithms and preset/host parameter IDs unchanged.
+
 ## v1.48.1 — LED-label constructor build fix (2026-12-01)
 
 - Allow named and unnamed LedLabelToggle construction, forwarding button text to JUCE while retaining the restricted hit area and hand cursor. Fixes MSVC C2665 for STEREO/MONO. No other functional changes.

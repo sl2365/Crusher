@@ -213,6 +213,13 @@ CrusherAudioProcessor::CrusherAudioProcessor()
         value.store(-1.0f, std::memory_order_relaxed);
     parameters.state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
     getSettingsDirectory().createDirectory();
+    themeSettings = getSettingsDirectory();
+    if (themeSettings.createDirectory().failed() || !themeSettings.hasWriteAccess())
+        themeSettings = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+            .getChildFile("Dead Channel Audio").getChildFile(juce::String(JucePlugin_Name) + "_Data")
+            .getChildFile("Settings");
+    themeSettings.createDirectory();
+    templateTheme::readTheme(themeSettings.getChildFile("Theme.xml"), componentColours);
     getPresetsDirectory().createDirectory();
     getSequencesDirectory().createDirectory();
     loadDefaultInterfacePreferences();
@@ -374,6 +381,8 @@ void CrusherAudioProcessor::timerCallback()
 
 bool CrusherAudioProcessor::isMidiLearnTarget(const juce::String& id) const
 {
+    if (id == "sequencerHue" || id == "sequencerSaturation" || id == "sequencerLuminance")
+        return false;
     return id == waveformLearnId || id == userWaveformLearnId
         || isSequencerNudge(id) || parameters.getParameter(id) != nullptr;
 }
@@ -545,6 +554,7 @@ bool CrusherAudioProcessor::selectUserSequence(int index)
 
 void CrusherAudioProcessor::applyMidiLearnValue(const juce::String& id, int value)
 {
+    if (!isMidiLearnTarget(id)) return;
     (void)getSequenceSelectionRevision();
     value = juce::jlimit(0, 127, value);
     if (id == waveformLearnId)
