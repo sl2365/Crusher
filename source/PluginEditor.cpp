@@ -4032,7 +4032,7 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
     logoHitTarget.setMouseCursor(juce::MouseCursor::PointingHandCursor);
     content.addAndMakeVisible(logoHitTarget);
 
-    versionLabel.setText("v1.49.0", juce::dontSendNotification);
+    versionLabel.setText("v1.49.1", juce::dontSendNotification);
     versionLabel.setJustificationType(juce::Justification::centred);
     versionLabel.setColour(juce::Label::textColourId, knobIndicatorColour);
     versionLabel.setFont(juce::Font(juce::FontOptions(8.5f,

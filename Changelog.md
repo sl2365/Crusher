@@ -1,5 +1,10 @@
 # Crusher Changelog
 
+## v1.49.1 — Theme Editor legibility (2026-12-03)
+
+- Use the exact Template v0.1.34 ComponentThemeEditor.h: 12.5 px bold component names and RGB captions, 26 px list rows, vertically centred swatches and a one-pixel optical lift for the list text. Use the standard JUCE popup font within the Theme Editor.
+- Preserve the 590 x 420 editor, native colour selector layout and editing, Crusher palette roles and defaults, theme file format, main GUI and all audio processing. Windows compilation and visual testing remain unverified.
+
 ## v1.49.0 — Component theme editor (2026-12-02)
 
 - Port the Template v0.1.32 floating component theme editor, gear icon, palette persistence and linked gradient/bar/target colours, using Crusher’s red factory accent.

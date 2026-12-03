@@ -99,7 +99,7 @@ All five new controls are saved, automated and available to the existing sequenc
 
 ### Component theme editor
 
-The gear next to the preset browser opens the Template v0.1.32 floating theme editor. Select a component swatch, edit its colour, copy/paste colours with the right-click menu, reset a colour or all colours, and Load / Save / Save As shareable `.theme` files. Set as Default writes `Crusher_Data/Settings/Theme.xml` for new instances; theme files are initially browsed in `Themes`. A writable AppData settings folder is used as a theme-only fallback. The 40-role palette uses the same theme-file schema as Template v0.1.32; all roles must be present. The live palette survives editor closure but is independent of DAW state and effect presets. THEME blends the artwork, centre gradient and right gradient; the right gradient top also controls the colour bar and target depth rings/arcs. HUE/SAT/LUM remain independent, including their resets and colour lock, and are not MIDI Learn targets.
+The gear next to the preset browser opens the Template v0.1.34 floating theme editor, with larger bold component names and RGB captions. Select a component swatch, edit its colour, copy/paste colours with the right-click menu, reset a colour or all colours, and Load / Save / Save As shareable `.theme` files. Set as Default writes `Crusher_Data/Settings/Theme.xml` for new instances; theme files are initially browsed in `Themes`. A writable AppData settings folder is used as a theme-only fallback. The 40-role palette uses the same theme-file schema as Template v0.1.32; all roles must be present. The live palette survives editor closure but is independent of DAW state and effect presets. THEME blends the artwork, centre gradient and right gradient; the right gradient top also controls the colour bar and target depth rings/arcs. HUE/SAT/LUM remain independent, including their resets and colour lock, and are not MIDI Learn targets.
 
 ## Control resets and MIDI Learn
 
@@ -127,7 +127,7 @@ The gear next to the preset browser opens the Template v0.1.32 floating theme ed
 ## Identity and storage
 
 - Project/output: `Crusher`, VST3 binary `Crusher.vst3`
-- Version: `1.49.0`; manufacturer `sl23`; plugin code `cru1`; bundle ID `com.sl23.crusher`
+- Version: `1.49.1`; manufacturer `sl23`; plugin code `cru1`; bundle ID `com.sl23.crusher`
 - State root: `CrusherParameters`, schema version **3**
 - Presets: `.crusherpreset`; sequences: `.crusherseq` (`CrusherSequence` state root)
 - Portable data: **`Crusher_Data`** beside the installed VST3 when needed; the build does not create this directory.
