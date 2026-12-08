@@ -233,6 +233,7 @@ private:
                                const juce::Drawable*,
                                const juce::Colour*) override;
         void drawPopupMenuBackground(juce::Graphics&, int, int) override;
+        void drawPopupMenuSectionHeader(juce::Graphics&, const juce::Rectangle<int>&, const juce::String&) override;
         juce::PopupMenu::Options getOptionsForComboBoxPopupMenu(
             juce::ComboBox&, juce::Label&) override;
         void setPopupBorderColour(juce::Colour colour)

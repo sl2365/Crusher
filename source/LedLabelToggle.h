@@ -1,6 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include <cmath>
+#include "CompactRadioStyle.h"
 
 namespace dca
 {
@@ -23,9 +24,10 @@ public:
             : sequencer ? juce::FontOptions(10.5f, juce::Font::bold) : juce::FontOptions(11.0f));
         const float textWidth = juce::GlyphArrangement::getStringWidth(font, getButtonText());
         const float fixedCentre = compact ? 9.0f : static_cast<float>(getProperties().getWithDefault("fixedLedCentreX", -1.0f));
-        const float left = fixedCentre >= 0.0f ? fixedCentre - 10.0f * 0.5f
-            : (static_cast<float>(getWidth()) - 10.0f - 5.0f - textWidth) * 0.5f;
-        const int textX = compact ? 18 : juce::roundToInt(left + 10.0f + 5.0f);
+        const float diameter = compact ? 10.0f : compactRadio::labelLedDiameter(*this);
+        const float left = fixedCentre >= 0.0f ? fixedCentre - diameter * 0.5f
+            : (static_cast<float>(getWidth()) - diameter - 5.0f - textWidth) * 0.5f;
+        const int textX = compact ? 18 : juce::roundToInt(left + diameter + 5.0f);
         return x >= static_cast<int>(std::floor(left))
             && x < static_cast<int>(std::ceil(static_cast<float>(textX) + textWidth));
     }

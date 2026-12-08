@@ -1,5 +1,17 @@
 # Crusher Changelog
 
+## v1.50.1 - Zoom header colour (2026-12-08)
+
+- Match Template v0.1.41 by retaining the native JUCE popup section-header colour for GUI Zoom. Preserve all other popup colours, sizing and behaviour.
+
+## v1.50.0 — Template v0.1.41 interface consistency (2026-12-08)
+
+- Copy Template v0.1.41's Theme Editor: strict XML theme files, recursive Load submenus, associated-file Save confirmation and Save As, zoom-scaled floating window, original hex preview with editable/pasteable opaque RGB text. Existing `.theme` files can be renamed to `.xml`; palette schema and Crusher factory colours unchanged.
+- Match Template's zoom popup font, measured section header, 75 px minimum width and 19 px item height. Show the current zoom percentage in the heading; preserve logo hit area, hand cursor, click-to-toggle, focus-loss dismissal, instance state and explicit global default.
+- Use the same palette-resolved icon colour for MIDI Learn as the preset browser. Reduce HOST SYNC, ANIMATE and polarity LEDs to 8 px with matching hit tests; ON remains 10 px.
+- Replace the cycling Gate Mode button with Template's four headerless compact orange radio options in the existing cell. Preserve parameter index, MIDI mapping, enablement and Gate DSP. Retain existing Amp radio artwork.
+- All audio engine, parameter schema, preset format and sequencer playback source unchanged. Windows VST3 build and PHI testing pending.
+
 ## v1.49.1 — Theme Editor legibility (2026-12-03)
 
 - Use the exact Template v0.1.34 ComponentThemeEditor.h: 12.5 px bold component names and RGB captions, 26 px list rows, vertically centred swatches and a one-pixel optical lift for the list text. Use the standard JUCE popup font within the Theme Editor.
