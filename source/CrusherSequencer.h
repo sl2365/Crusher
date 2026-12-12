@@ -17,7 +17,8 @@ enum class Direction
     bounce,
     reverse,
     played,
-    random
+    random,
+    once
 };
 
 enum class GateStepMode
@@ -503,10 +504,23 @@ struct Position
     float fraction = 0.0f;
 };
 
+// One-shot playback has a half-open range. Never wrap the gate or modulation.
+inline bool oncePhaseActive(double phase, int length) noexcept
+{
+    return phase >= 0.0 && phase < static_cast<double>(length);
+}
+
 inline Position positionForPhase(double phase, int length,
                                  Direction direction) noexcept
 {
     length = juce::jmax(1, length);
+    if (direction == Direction::once)
+    {
+        phase = juce::jlimit(0.0, static_cast<double>(length), phase);
+        const int tick = juce::jmin(length - 1, static_cast<int>(std::floor(phase)));
+        return { tick, juce::jmax(0, tick - 1),
+                 static_cast<float>(phase - static_cast<double>(tick)) };
+    }
     const int cycleLength = direction == Direction::bounce && length > 1
                           ? 2 * (length - 1)
                           : direction == Direction::random ? length * 8

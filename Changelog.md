@@ -1,5 +1,31 @@
 # Crusher Changelog
 
+## v1.51.4 — MIDI Learn hover cursor (2026-12-11)
+
+- Port Template v0.1.52 MIDI Learn pointer handling: arrow outside highlighted targets, pointing hand inside the visible circles, boxes or assigned CC badges. Capture panel mouse input while learning and keep the MIDI button accessible to exit. Preserve Crusher-specific action IDs and help. No DSP, parameter, mapping or preset changes. Windows compilation and host interaction remain unverified.
+
+## v1.51.3 — Per-instance MIDI Learn (2026-12-11)
+
+- Save and restore MIDI CC mappings in DAW instance state only, separate from sound presets and other instances. New instances and pre-update project states start unmapped; the old global mapping file is ignored and left untouched. Learn/clear notify the host of non-parameter changes. Clear stale capture events and establish a fresh nudge baseline on state restore. No parameter ID, GUI, DSP or preset schema changes. Windows build and host tests outstanding.
+
+## v1.51.2 — Bypass hit area (2026-12-11)
+
+- Restrict normal bypass mouse hit testing to the visible 24 px power circle using the renderer diameter. Preserve the 34 × 34 paint bounds, glow, position, version alignment, MIDI Learn overlay and parameter attachment. No DSP or other control changes. Geometry and source checks passed; Windows compilation and host interaction remain unverified.
+
+## v1.51.1 — Template v0.1.49 control alignment (2026-12-11)
+
+- Match Template v0.1.49 top-bar bounds, header knob radius and 24 px bypass LED in the 34 px hit area. Preserve Crusher's section LEDs and main layout.
+- Match shared DEPTH/OFFSET text (0% at centre, one decimal elsewhere) in GUI and host, widen their value boxes and keep the rotary radius. Remove explicit positive plus signs from main/browser MIX.
+- Port Template's latched Shift precision for rotary gestures, anchored step edits and target-depth drags; retain Crusher context menus and EQ editing. Keep step help, mouse wheel, SEQ LEDs, arrow cursor, ONCE and existing CMake 4.5.1 setup.
+- Existing DSP, ranges, IDs, preset formats and sequencer playback unchanged. Static comparisons and archive checks; Windows build and host checks outstanding.
+
+## v1.51.0 — Sequencer and control consistency (2026-12-11)
+
+- Port Template v0.1.44 step scrolling, live signed step help, normal arrow cursor, signed MIX text, small bipolar Depth/Offset rotaries, 46 px SEQ button with independent green 8 px power LED, green panel ON and orange HOST SYNC, separate MIDI Learn outlines for the shared sequencerEnabled parameter. Preserve existing section LED sizes.
+- Append note-triggered ONCE direction and sort the visible choices with the exact Template SortedChoiceAttachment. Preserve old choice indices and the existing ENV modulation path. ONCE uses Template block-rate target evaluation and sample-position gate boundaries; prior normalized direction automation may need remapping.
+- Add Shift fine drag/scroll to rotary controls, steps, individual target depths and EQ graph coordinates/Q. Discrete choices keep their minimum step. Move THEME and browser MIX right 10 px; move bypass/version centres right 5 px, reducing the version label width to keep it within the editor. Adjust adjacent header/footer geometry to match Template.
+- Use shared CMake _4.5.1; keep JUCE 9.0.4 and all 24 distortion implementations. Standalone C++17/UBSan phase and range checks (252,320), source comparison, signed MIX round-trip and layout checks passed. Windows compilation, host visuals, MIDI routing and listening remain unverified.
+
 ## v1.50.1 - Zoom header colour (2026-12-08)
 
 - Match Template v0.1.41 by retaining the native JUCE popup section-header colour for GUI Zoom. Preserve all other popup colours, sizing and behaviour.

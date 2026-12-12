@@ -94,7 +94,11 @@ public:
     void cancelMidiLearn();
     void clearMidiLearn(const juce::String& id);
     int getMidiLearnCC(const juce::String& id) const;
-    juce::String getArmedMidiLearn() const { return midiArmedId; }
+    juce::String getArmedMidiLearn() const
+    {
+        const juce::ScopedLock lock(midiStateLock);
+        return midiArmedId;
+    }
     // Constructed before APVTS; display callbacks use the rate of this instance.
     std::atomic<double> displaySampleRate { 44100.0 };
     juce::AudioProcessorValueTreeState parameters;
@@ -134,7 +138,15 @@ private:
     std::array<std::atomic<int>, midiCCCount> midiFirstValue {};
     std::array<std::uint64_t, midiCCCount> midiConsumed {};
 
+    // Mapping state is per processor instance, never shared on disk. Host state
+    // callbacks can run outside the message thread; capture never takes this lock.
+    mutable juce::CriticalSection midiStateLock;
     std::array<juce::String, midiCCCount> midiMapping {};
+    // The audio producer acknowledges a restore before publishing fresh CCs.
+    // Old pending events must not reach newly restored assignments.
+    std::atomic<unsigned int> midiCaptureGeneration { 0 };
+    std::atomic<unsigned int> midiCaptureAcknowledged { 0 };
+    static_assert(std::atomic<unsigned int>::is_always_lock_free, "MIDI capture must be lock-free");
     std::atomic<std::uint64_t> midiLatest { 0 };
     std::atomic<bool> midiCaptureEnabled { false };
     std::uint64_t midiSerial = 0; // Audio thread only.
@@ -144,8 +156,9 @@ private:
     void captureMidiCC(const juce::MidiBuffer&) noexcept;
     void timerCallback() override;
     void updateMidiCapture();
-    void loadMidiMappings();
-    void saveMidiMappings() const;
+    void writeMidiMappingsToState(juce::ValueTree&) const;
+    void restoreMidiMappingsFromState(juce::ValueTree&);
+    void notifyMidiMappingChanged();
     std::atomic<int> editorZoomPercent { 100 };
     std::array<std::atomic<float>, 3> defaultSequencerColour {};
     std::atomic<bool> hasDefaultSequencerColour { false };
@@ -384,6 +397,7 @@ private:
     std::atomic<int> activeSequencerStep { -1 };
     double sequencerFreePhase = 0.0;
     int sequencerHeldNotes = 0;
+    bool sequencerOnceRunning = false;
     float previousSequencerCanonical = 1.0f;
     float sequencerGateGain = 1.0f;
     std::array<juce::RangedAudioParameter*, crusher::sequencer::targets.size()>

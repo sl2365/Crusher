@@ -18,14 +18,14 @@ set "PROJECT_ROOT=%~dp0"
 set "SOURCE_DIR=%PROJECT_ROOT%source"
 set "BUILD_DIR=%PROJECT_ROOT%build"
 set "DIST_DIR=%PROJECT_ROOT%dist"
-set "CMAKE_EXE=%PROJECT_ROOT%..\_Tools\cmake\_4.4.2\bin\cmake.exe"
+set "CMAKE_EXE=%PROJECT_ROOT%..\_Tools\cmake\_4.5.1\bin\cmake.exe"
 set "JUCE_CMAKE=%PROJECT_ROOT%..\_Tools\JUCE\_9.0.4\CMakeLists.txt"
 set "JUCE_CACHE_MARKER=%BUILD_DIR%\.juce-9.0.4"
 set "BUNDLE_BINARY=%BUILD_DIR%\Crusher_artefacts\Release\VST3\Crusher.vst3\Contents\x86_64-win\Crusher.vst3"
 set "FINAL_PLUGIN=%DIST_DIR%\Crusher.vst3"
 
 echo.
-echo Crusher 64-bit VST3 - v1.50.1 Build
+echo Crusher 64-bit VST3 - v1.51.4 Build
 echo ======================================
 echo.
 
@@ -41,7 +41,7 @@ echo.
 echo [1/4] Checking requirements...
 if not exist "%CMAKE_EXE%" goto :missing_cmake
 if not exist "%JUCE_CMAKE%" goto :missing_juce
-for %%F in (CMakeLists.txt PluginProcessor.cpp PluginProcessor.h PluginEditor.cpp PluginEditor.h CrusherDistortion.cpp CrusherSequencer.h CrusherSaturation.h CrusherStressed.h CrusherTube.h CrusherAsym.h CrusherBumpy.h CrusherComb.h CrusherCrackle.h CrusherFresh.h CrusherFuzz.h CrusherHardClip.h CrusherHump.h CrusherLightning.h CrusherPixelated.h) do (
+for %%F in (CMakeLists.txt PluginProcessor.cpp PluginProcessor.h PluginEditor.cpp PluginEditor.h SortedChoiceAttachment.h CrusherDistortion.cpp CrusherSequencer.h CrusherSaturation.h CrusherStressed.h CrusherTube.h CrusherAsym.h CrusherBumpy.h CrusherComb.h CrusherCrackle.h CrusherFresh.h CrusherFuzz.h CrusherHardClip.h CrusherHump.h CrusherLightning.h CrusherPixelated.h) do (
     if not exist "%SOURCE_DIR%\%%F" goto :missing_source
 )
 for %%F in (Compressor.h Distortion.h EnvelopeFollower.h Filter.h MathUtils.h ParamRamp.h) do (
