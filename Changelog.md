@@ -1,5 +1,12 @@
 # Crusher Changelog
 
+## v1.51.5 — Template v0.1.57 sequencer consistency (2026-12-12)
+
+- Copy Template v0.1.57 applyDepthOffset exactly: positive DEPTH moves every step toward full scale without rewriting stored steps; zero and negative arithmetic remain unchanged. Existing positive DEPTH settings intentionally change modulation.
+- Copy the exact DEPTH tooltip and lower DEPTH/OFFSET headings and rotaries by 5 design pixels to match Template; retain 68 px spacing and control dimensions.
+- Copy the exact step-wheel handler: visual up/down direction remains consistent in Unipolar -, Unipolar + and Bipolar, including Shift precision.
+- Existing parameter IDs, presets, MIDI Learn, distortion engines and other DSP remain unchanged. Standalone extracted-function tests, exact source comparisons and ZIP checks; Windows compilation and host interaction remain unverified.
+
 ## v1.51.4 — MIDI Learn hover cursor (2026-12-11)
 
 - Port Template v0.1.52 MIDI Learn pointer handling: arrow outside highlighted targets, pointing hand inside the visible circles, boxes or assigned CC badges. Capture panel mouse input while learning and keep the MIDI button accessible to exit. Preserve Crusher-specific action IDs and help. No DSP, parameter, mapping or preset changes. Windows compilation and host interaction remain unverified.
