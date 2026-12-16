@@ -78,18 +78,14 @@ public:
     // MIDI learn is independent of preset state. All mapping edits and host
     // notifications run on the message thread; audio only captures CC bytes.
     bool isMidiLearnTarget(const juce::String& id) const;
-    void nudgeSequencerPattern(bool gates, int displacement);
+    void nudgeSequencerPattern(bool gates, int displacement, int bank = 0);
+    static juce::Array<juce::File> listUserSequences();
+    int getSelectedWaveform(int bank = 0) const { const juce::ScopedLock lock(midiStateLock); return selectedWaveforms[static_cast<size_t>(bank)]; }
+    juce::File getSelectedUserSequence(int bank = 0) const { const juce::ScopedLock lock(midiStateLock); return selectedUserSequences[static_cast<size_t>(bank)]; }
+    void selectWaveform(int index, bool force = false, int bank = 0);
+    bool selectUserSequence(const juce::File&, bool force = false, int bank = 0);
     int getEditorZoomPercent() const noexcept { return editorZoomPercent.load(); }
     void setEditorZoomPercent(int percent) noexcept { editorZoomPercent.store(juce::jlimit(75, 300, percent)); }
-    bool isSequencerColourLocked() const;
-    bool toggleSequencerColourLock();
-    void refreshUserSequences();
-    const juce::Array<juce::File>& getUserSequenceFiles() const noexcept { return userSequenceFiles; }
-    std::uint32_t getSequenceSelectionRevision() noexcept;
-    int getSelectedWaveform() const noexcept { return selectedWaveform; }
-    juce::String getSelectedUserSequence() const { return selectedUserSequence; }
-    void selectWaveform(int index);
-    bool selectUserSequence(int index);
     void armMidiLearn(const juce::String& id);
     void cancelMidiLearn();
     void clearMidiLearn(const juce::String& id);
@@ -112,10 +108,20 @@ public:
     juce::File getCurrentPresetFile() const;
     std::optional<float> getSavedParameterValue(
         const juce::String& parameterId) const;
-    int getActiveSequencerStep() const noexcept
+    struct SequencerDisplaySteps { int sequence; int gate; };
+    SequencerDisplaySteps getSequencerDisplaySteps(int bank) const noexcept
     {
-        return activeSequencerStep.load(std::memory_order_relaxed);
+        const auto snapshot = sequencerDisplaySteps.load(std::memory_order_relaxed);
+        return { static_cast<int>((snapshot >> (6 * bank)) & 63u) - 1,
+                 static_cast<int>((snapshot >> 18) & 63u) - 1 };
     }
+    int assignedSequencerBank(int targetChoice) const noexcept;
+    dca::targetOwnership::DropPlan planSequencerTargetDrop(int targetChoice, int bank) const noexcept;
+    bool commitSequencerTargetDrop(int targetChoice, int bank, dca::targetOwnership::Location expectedOwner);
+    void randomiseSequencerTargets(int bank);
+    void removeSequencerTarget(int bank, int slot);
+    juce::Colour sequencerColour(int bank) const noexcept
+    { return templateTheme::colour(componentColours, templateTheme::sequencerRole(bank)); }
     std::optional<float> getSequencerAnimatedNormalised(
         const juce::String& parameterId) const noexcept;
     bool assignEnvelopeTarget(const juce::String& parameterId);
@@ -160,20 +166,13 @@ private:
     void restoreMidiMappingsFromState(juce::ValueTree&);
     void notifyMidiMappingChanged();
     std::atomic<int> editorZoomPercent { 100 };
-    std::array<std::atomic<float>, 3> defaultSequencerColour {};
-    std::atomic<bool> hasDefaultSequencerColour { false };
-    mutable std::atomic<bool> colourLockSuppressed { false };
+    void ensureFactoryInitPreset();
     void loadDefaultInterfacePreferences();
-    void applyDefaultSequencerColour();
-    void applyMidiLearnValue(const juce::String&, int value);
-    // Message-thread-only action selections; the actual steps live in APVTS.
-    juce::Array<juce::File> userSequenceFiles;
-    int selectedWaveform = -1;
-    juce::String selectedUserSequence;
-    juce::uint32 userSequenceRefreshTime = 0;
-    std::uint32_t sequenceSelectionRevision = 0;
-    std::atomic<bool> resetSequenceSelection { false };
-    static constexpr int stateSchemaVersion = 3;
+    void stripInstanceProperties(juce::ValueTree&);
+    void dispatchMidiValue(const juce::String&, int);
+    std::array<int, crusher::sequencer::bankCount> selectedWaveforms { 4, 4, 4 };
+    std::array<juce::File, crusher::sequencer::bankCount> selectedUserSequences;
+    static constexpr int stateSchemaVersion = 4;
     static constexpr int channelCount = 2;
     static constexpr int distortionTypeCount = 24;
     static constexpr int envelopeSlotCount = 8;
@@ -346,6 +345,8 @@ private:
         std::atomic<float>* sequencerMove = nullptr;
         std::atomic<float>* sequencerGateShortLength = nullptr;
         std::atomic<float>* sequencerGateLongLength = nullptr;
+        std::atomic<float>* sequencerGateAttack = nullptr;
+        std::atomic<float>* sequencerGateRelease = nullptr;
         std::atomic<float>* sequencerGateMode = nullptr;
         std::array<std::atomic<float>*, crusher::sequencer::stepCount>
             sequencerSteps {};
@@ -357,19 +358,25 @@ private:
             sequencerTargetEnabled {};
         std::array<std::atomic<float>*, crusher::sequencer::targetSlotCount>
             sequencerTargetDepth {};
+        std::array<std::atomic<float>*, crusher::sequencer::targetSlotCount> sequencerTargetPhase {};
     } raw;
+    std::array<ParameterPointers, crusher::sequencer::bankCount - 1> extraBanks {};
+    std::atomic<float>* masterSequencerEnabled = nullptr;
+    const ParameterPointers& bankPointers(int bank) const noexcept
+    { return bank == 0 ? raw : extraBanks[static_cast<size_t>(bank - 1)]; }
 
     void bindParameterPointers();
+    crusher::sequencer::TargetLayout sequencerTargetLayout() const noexcept;
+    static bool validateSequencerTargetState(const juce::ValueTree&);
+    void setSequencerTargetValue(const juce::String& id, float value);
+
     void setSavedParameterState(const juce::ValueTree&);
     static float load(const std::atomic<float>*) noexcept;
     bool isSequencerTargetAssigned(int targetChoice) const noexcept;
-    float sequencerTargetDepth(int targetChoice) const noexcept;
     bool isEnvelopeChoiceAssigned(int targetChoice) const noexcept;
     float envelopeModulatedValue(int targetChoice, float baseValue) const noexcept;
-    float sequencerModulatedValue(
-        int targetChoice, float baseValue, float canonicalSequenceValue,
-        bool bipolar, bool unipolarNegative,
-        juce::RangedAudioParameter* valueParameter = nullptr) const noexcept;
+    float applySequencerFrames(int targetChoice, float baseValue,
+        const std::array<crusher::sequencer::ModulationFrame, crusher::sequencer::bankCount>& frames) const noexcept;
 
     float processDistortionType(float sample, float amount, int channel,
                                 int distortionType) noexcept;
@@ -394,12 +401,12 @@ private:
     static float nextNoiseSample(uint32_t& state) noexcept;
     static float sanitiseSample(float sample, float limit) noexcept;
 
-    std::atomic<int> activeSequencerStep { -1 };
-    double sequencerFreePhase = 0.0;
-    int sequencerHeldNotes = 0;
-    bool sequencerOnceRunning = false;
-    float previousSequencerCanonical = 1.0f;
-    float sequencerGateGain = 1.0f;
+    struct BankClock { double freePhase = 0.0; int heldNotes = 0; bool onceRunning = false; };
+    std::array<BankClock, crusher::sequencer::bankCount> bankClocks {};
+    // Four six-bit fields (three banks and Gate); zero denotes no active step.
+    std::atomic<std::uint32_t> sequencerDisplaySteps { 0 };
+    std::array<crusher::sequencer::ModulationFrame, crusher::sequencer::bankCount> previousFrames {};
+    crusher::sequencer::GateRouteEnvelopes sequencerGateEnvelopes;
     std::array<juce::RangedAudioParameter*, crusher::sequencer::targets.size()>
         sequencerTargetParameters {};
     mutable std::array<std::atomic<float>, crusher::sequencer::targets.size()>
@@ -579,6 +586,8 @@ private:
 
     mutable juce::CriticalSection savedParameterStateLock;
     juce::ValueTree savedParameterState;
+    juce::ValueTree factoryParameterState; // Immutable after construction.
+    juce::Result completeCompatibleState(juce::ValueTree&, bool hostState);
     std::atomic<bool> pendingProcessingReset { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CrusherAudioProcessor)

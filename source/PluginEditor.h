@@ -251,6 +251,11 @@ private:
         void setThemePalette(const templateTheme::Palette& palette);
         const templateTheme::Palette& getThemePalette() const noexcept override { return *componentPalette; }
         juce::Label* createSliderTextBox(juce::Slider&) override;
+        void drawLabel(juce::Graphics&, juce::Label&) override;
+        void drawComboBox(juce::Graphics&, int, int, bool, int, int, int, int, juce::ComboBox&) override;
+        void positionComboBoxText(juce::ComboBox&, juce::Label&) override;
+        void drawComboBoxTextWhenNothingSelected(juce::Graphics&, juce::ComboBox&, juce::Label&) override;
+
         juce::Font getPopupMenuFont() override;
         void getIdealPopupMenuSectionHeaderSizeWithOptions(
             const juce::String&, int, int&, int&,
@@ -511,7 +516,8 @@ private:
     juce::ToggleButton sequencerButton { "SEQ" };
     juce::ToggleButton sequencerPowerButton;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> sequencerPowerAttachment;
-    std::unique_ptr<SequencerPanel> sequencerPanel;
+    std::array<std::unique_ptr<SequencerPanel>, crusher::sequencer::bankCount> sequencerPanels;
+    SequencerPanel* sequencerPanel = nullptr;
     std::unique_ptr<FolderTreeItem> presetFolderRoot;
     std::unique_ptr<juce::FileChooser> presetFileChooser;
     std::unique_ptr<juce::AlertWindow> presetFolderNameWindow;

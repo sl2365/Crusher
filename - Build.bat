@@ -25,7 +25,7 @@ set "BUNDLE_BINARY=%BUILD_DIR%\Crusher_artefacts\Release\VST3\Crusher.vst3\Conte
 set "FINAL_PLUGIN=%DIST_DIR%\Crusher.vst3"
 
 echo.
-echo Crusher 64-bit VST3 - v1.51.5 Build
+echo Crusher 64-bit VST3 - v1.52.4 Build
 echo ======================================
 echo.
 
@@ -41,7 +41,7 @@ echo.
 echo [1/4] Checking requirements...
 if not exist "%CMAKE_EXE%" goto :missing_cmake
 if not exist "%JUCE_CMAKE%" goto :missing_juce
-for %%F in (CMakeLists.txt PluginProcessor.cpp PluginProcessor.h PluginEditor.cpp PluginEditor.h SortedChoiceAttachment.h CrusherDistortion.cpp CrusherSequencer.h CrusherSaturation.h CrusherStressed.h CrusherTube.h CrusherAsym.h CrusherBumpy.h CrusherComb.h CrusherCrackle.h CrusherFresh.h CrusherFuzz.h CrusherHardClip.h CrusherHump.h CrusherLightning.h CrusherPixelated.h) do (
+for %%F in (CMakeLists.txt PluginProcessor.cpp PluginProcessor.h PluginEditor.cpp PluginEditor.h SortedChoiceAttachment.h CrusherDistortion.cpp CrusherSequencer.h SequencerTargetOwnership.h CrusherSaturation.h CrusherStressed.h CrusherTube.h CrusherAsym.h CrusherBumpy.h CrusherComb.h CrusherCrackle.h CrusherFresh.h CrusherFuzz.h CrusherHardClip.h CrusherHump.h CrusherLightning.h CrusherPixelated.h) do (
     if not exist "%SOURCE_DIR%\%%F" goto :missing_source
 )
 for %%F in (Compressor.h Distortion.h EnvelopeFollower.h Filter.h MathUtils.h ParamRamp.h) do (

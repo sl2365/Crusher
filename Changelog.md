@@ -1,5 +1,40 @@
 # Crusher Changelog
 
+## v1.52.4 — Outline-free colour bar (2026-12-16)
+
+- Remove the contrasting colour-bar outline so its opaque fill blends naturally into the matching gradient top as THEME increases. Retain exact gradient-top colour, bar bounds, Hide Bar visibility and theme XML handling. No changes to DSP, other GUI elements, artwork or state.
+- Shared C++17/UBSan paint tests with stand-in JUCE graphics verify zero bar stroke calls, correct opacity and visibility at 1,001 blend positions. Windows build and rendered GUI remain unverified.
+
+## v1.52.3 — Unified artwork fade and Hide Bar (2026-12-16)
+
+- Replace the three-stage THEME blend with one continuous artwork-to-selected-gradient fade. Remove the unused centre-gradient roles and keep shared surround geometry. Prefer Resources/background.png, with the previous JPEG filename as fallback.
+- Keep the colour bar fully opaque and add a subtle contrasting edge so it remains visible against the same-colour gradient. Add a themed Hide Bar checkbox in the upper-right of the Right gradient top / colour bar editor. Persist visibility in theme XML, default visible for older files or Reset all. Retain target arc colours and all preset/DAW state behaviour.
+- Shared C++17/UBSan paint and XML tests using stand-in JUCE interfaces passed 1,001 blend positions per product, bar visibility and opacity, old-theme fallback and invalid-flag rejection. Shared source and DSP/state comparisons passed. Actual Windows JUCE compilation, CMake resource embedding and rendered host GUI remain unverified.
+- Set Crusher factory gradient top/bar to #802B36 and bottom to #29080C; preserve existing saved themes and separate effect-accent colour.
+
+## v1.52.2 — Compatible theme, preset and DAW state loading (2026-12-16)
+
+- Use the shared Template v0.1.78 completion engine: factory defaults for missing parameters and palette roles, retain recognised valid values, ignore obsolete keys, preserve instance-only MIDI/zoom; save the complete current structure on the next explicit save.
+- Accept Crusher state schemas 3 and 4; continue rejecting unsupported schemas, invalid values and incompatible target catalogues. Legacy duplicate destinations retain earliest bank/slot; current schema duplicates remain invalid. No parameter, DSP, GUI or artwork changes.
+- Shared C++17/UBSan compatibility tests using stand-in JUCE state/XML interfaces passed: missing-key defaults, legacy duplicate ownership, full-format round trips, instance isolation and invalid-input rejection; original target-order and unchanged-DSP/GUI source comparisons passed. Actual Windows JUCE builds, old-file and host-project round trips remain unverified.
+- Preserve existing INIT files and the automatic INIT creation routine; restore old waveform/user MIDI action names as bank-1 actions.
+
+## v1.52.1 — Automatic factory INIT preset (2026-12-16)
+
+- Create the Default folder and INIT.crusherpreset automatically when an instance starts, only if missing. Save the current factory parameter defaults and all three Sine waveform selections in schema 4, without selecting a preset or altering DAW state. Publish the complete file without overwriting an existing INIT, including simultaneous instance construction.
+- Load Default → INIT to restore the factory sound using the normal preset workflow; MIX lock, instance MIDI mappings, theme and zoom remain independent. Preserve all DSP, parameter defaults, sequencer/Gate implementation and artwork.
+- Extracted C++17 startup routine passed filesystem lifecycle, existing-file preservation and concurrent creation tests using a stand-in for JUCE. Windows JUCE compilation, native file publishing and DAW preset loading remain unverified.
+
+## v1.52.0 — Template v0.1.77 sequencer and Gate consistency (2026-12-16)
+
+- Port the final Template three independent sequencer banks, 32 steps and 16 targets each, master/bank power controls, initial Sine waves, per-target Depth and Phase, and exclusive ownership/Move/Keep handling. Preserve Crusher target choices 1–149; append 150–163. EQ Gain/Frequency assignments use the same bank ownership policy. ENV remains independent with its original eight slots/catalogue.
+- Make Gate independent of modulation power with shared SEQ 1 timing and coherent final-sample bank/Gate markers. Add shared GT ATT/GT REL (1–100 ms, 0.1 ms, Init 2 ms) and exact final two-stage click-reduced route envelope; preserve the wet/dry routing and Crusher FX processing.
+- Match final Template layout, gate and inactive bank palettes, selected and empty USER caption alignment/disabled ink, Forward direction, SQ ATT/REL, all compact dropdown arrows/fonts, fixed polarity LED, theme-coloured Depth/Phase arcs and three global bank colours. Remove HSL/colour lock, retain MIX lock.
+- Extend the instance-local MIDI Learn and automation to the three banks and Gate time controls. Preserve the absolute CC nudge behaviour and asynchronous user sequence load; Gate envelope attributes are saved in sequences. Strict current development schema 4 and 43-role theme XML; prior schema-3 presets/project states and old themes need updating before loading.
+- Update README usage. Keep all distortion DSP, effect parameters, model IDs, artwork, build workflow and licences unchanged.
+- Exact shared-source comparisons, 13,950,952 standalone C++17/UBSan shared-code assertions and extracted block clock/route integration checks passed. Windows JUCE build, host rendering, automation, listening and CPU testing remain outstanding.
+
+
 ## v1.51.5 — Template v0.1.57 sequencer consistency (2026-12-12)
 
 - Copy Template v0.1.57 applyDepthOffset exactly: positive DEPTH moves every step toward full scale without rewriting stored steps; zero and negative arithmetic remain unchanged. Existing positive DEPTH settings intentionally change modulation.

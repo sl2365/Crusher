@@ -1,8 +1,10 @@
 #include "PluginProcessor.h"
 #include "InterfaceStateLogic.h"
+#include "PresetStateCompatibility.h"
 #include "CrusherParameterDisplay.h"
 #include "PluginEditor.h"
 #include <cmath>
+#include <charconv>
 #include <algorithm>
 #include <cstdint>
 #include <array>
@@ -10,6 +12,8 @@
 
 #if JUCE_WINDOWS
  #include <windows.h>
+#else
+ #include <filesystem>
 #endif
 
 namespace
@@ -169,28 +173,10 @@ juce::String eqParameterId(int index, const char* field)
 
 constexpr float smoothingSeconds = 0.020f;
 constexpr float maximumDriveGain = 16.0f;
-constexpr std::array<const char*, 3> colourIds {{ "sequencerHue", "sequencerSaturation", "sequencerLuminance" }};
 bool isSequencerNudge(const juce::String& id)
 {
-    return id == "sequencerStepNudge" || id == "sequencerGateNudge";
+    return crusher::sequencer::baseId(id) == "sequencerStepNudge" || id == "sequencerGateNudge";
 }
-constexpr auto waveformLearnId = "sequencerWaveformAction";
-constexpr auto userWaveformLearnId = "sequencerUserWaveformAction";
-
-void setActual(juce::AudioProcessorValueTreeState& parameters, const juce::String& id, float value)
-{
-    if (auto* parameter = parameters.getParameter(id))
-    {
-        if (! std::isfinite(value)) return;
-        const auto normalised = parameter->convertTo0to1(parameter->getNormalisableRange().snapToLegalValue(
-            juce::jlimit(parameter->getNormalisableRange().start, parameter->getNormalisableRange().end, value)));
-        if (parameter->getValue() == normalised) return;
-        parameter->beginChangeGesture();
-        parameter->setValueNotifyingHost(normalised);
-        parameter->endChangeGesture();
-    }
-}
-
 
 float onePoleCoefficient(float cutoffHz, double sampleRate) noexcept
 {
@@ -212,6 +198,10 @@ CrusherAudioProcessor::CrusherAudioProcessor()
     for (auto& value : sequencerAnimatedNormalised)
         value.store(-1.0f, std::memory_order_relaxed);
     parameters.state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
+    for (int bank = 0; bank < crusher::sequencer::bankCount; ++bank)
+        parameters.state.setProperty("waveform" + juce::String(bank + 1),
+            static_cast<int>(crusher::sequencer::Waveform::sine), nullptr);
+    factoryParameterState = parameters.copyState();
     getSettingsDirectory().createDirectory();
     themeSettings = getSettingsDirectory();
     if (themeSettings.createDirectory().failed() || !themeSettings.hasWriteAccess())
@@ -220,11 +210,10 @@ CrusherAudioProcessor::CrusherAudioProcessor()
             .getChildFile("Settings");
     themeSettings.createDirectory();
     templateTheme::readTheme(themeSettings.getChildFile("Theme.xml"), componentColours);
-    getPresetsDirectory().createDirectory();
+    ensureFactoryInitPreset();
     getSequencesDirectory().createDirectory();
     loadDefaultInterfacePreferences();
     setSavedParameterState(parameters.copyState());
-    refreshUserSequences();
     for (auto& event : midiIncoming) event.store(0, std::memory_order_relaxed);
     for (auto& first : midiFirstValue) first.store(0, std::memory_order_relaxed);
     updateMidiCapture();
@@ -265,7 +254,10 @@ void CrusherAudioProcessor::restoreMidiMappingsFromState(juce::ValueTree& state)
         {
             const auto entry = mappings.getChild(i);
             if (!entry.hasType("Mapping")) continue;
-            const auto id = entry.getProperty("target").toString();
+            auto id = entry.getProperty("target").toString();
+            // Older Crusher projects used these names for bank 1 actions.
+            if (id == "sequencerWaveformAction") id = "sequencerWaveform";
+            if (id == "sequencerUserWaveformAction") id = "sequencerUserSequence";
             const auto ccText = entry.getProperty("cc").toString();
             if (id.isEmpty() || !isMidiLearnTarget(id) || ccText.isEmpty()
                 || ccText.length() > 3 || !ccText.containsOnly("0123456789")) continue;
@@ -402,10 +394,8 @@ void CrusherAudioProcessor::timerCallback()
                 if (isSequencerNudge(midiMapping[cc]))
                     midiConsumed[cc] = latest;
                 else
-                {
-                    applyMidiLearnValue(midiMapping[cc], static_cast<int>(latest & 0x7f));
-                    midiConsumed[cc] = latest;
-                }
+                    // Preserve the existing behaviour for absolute controls.
+                    dispatchMidiValue(midiMapping[cc], static_cast<int>(latest & 0x7f));
             }
         }
         for (std::size_t cc = 0; cc < midiIncoming.size(); ++cc)
@@ -424,24 +414,24 @@ void CrusherAudioProcessor::timerCallback()
                 const int shift = dca::interfaceState::absoluteNudgeDelta(
                     before, static_cast<int>(event & 0x7f));
                 if (shift != 0)
-                    nudgeSequencerPattern(midiMapping[cc] == "sequencerGateNudge", shift);
+                    nudgeSequencerPattern(midiMapping[cc] == "sequencerGateNudge", shift, crusher::sequencer::bankForId(midiMapping[cc]));
                 continue;
             }
             if (midiMapping[cc].isEmpty()) continue;
-            applyMidiLearnValue(midiMapping[cc], static_cast<int>(event & 0x7f));
+            dispatchMidiValue(midiMapping[cc], static_cast<int>(event & 0x7f));
         }
     }
     if (mappingChanged) notifyMidiMappingChanged();
 }
 bool CrusherAudioProcessor::isMidiLearnTarget(const juce::String& id) const
 {
-    if (id == "sequencerHue" || id == "sequencerSaturation" || id == "sequencerLuminance")
-        return false;
-    return id == waveformLearnId || id == userWaveformLearnId
+    if (crusher::sequencer::isTargetAssignmentId(id)) return false;
+    return crusher::sequencer::baseId(id) == "sequencerWaveform" || crusher::sequencer::baseId(id) == "sequencerUserSequence"
         || isSequencerNudge(id) || parameters.getParameter(id) != nullptr;
 }
 
-void CrusherAudioProcessor::nudgeSequencerPattern(bool gates, int displacement)
+// Called only on the message thread, by either the editor arrows or MIDI.
+void CrusherAudioProcessor::nudgeSequencerPattern(bool gates, int displacement, int bank)
 {
     constexpr int count = crusher::sequencer::stepCount;
     if (displacement % count == 0) return;
@@ -452,7 +442,7 @@ void CrusherAudioProcessor::nudgeSequencerPattern(bool gates, int displacement)
         const auto index = static_cast<std::size_t>(i);
         cells[index] = parameters.getParameter(gates
             ? crusher::sequencer::gateStepParameterId(i)
-            : crusher::sequencer::stepParameterId(i));
+            : crusher::sequencer::stepParameterId(i, bank));
         if (cells[index] == nullptr) return;
         values[index] = cells[index]->convertFrom0to1(cells[index]->getValue());
     }
@@ -464,6 +454,87 @@ void CrusherAudioProcessor::nudgeSequencerPattern(bool gates, int displacement)
         p->beginChangeGesture();
         p->setValueNotifyingHost(p->convertTo0to1(values[source]));
         p->endChangeGesture();
+    }
+}
+
+juce::Array<juce::File> CrusherAudioProcessor::listUserSequences()
+{
+    juce::Array<juce::File> files;
+    getSequencesDirectory().findChildFiles(files, juce::File::findFiles, false, "*.crusherseq");
+    std::sort(files.begin(), files.end(), [](const juce::File& a, const juce::File& b)
+    { return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension(), true) < 0; });
+    return files;
+}
+
+void CrusherAudioProcessor::selectWaveform(int index, bool force, int bank)
+{
+    const juce::ScopedLock lock(midiStateLock);
+    if (!juce::isPositiveAndBelow(index, 14) || (!force && selectedWaveforms[static_cast<size_t>(bank)] == index)) return;
+    const bool bipolar = parameters.getRawParameterValue(crusher::sequencer::bankId("sequencerBipolar", bank))->load() >= 0.5f;
+    const auto values = crusher::sequencer::makeWaveform(static_cast<crusher::sequencer::Waveform>(index), bipolar);
+    for (int step = 0; step < crusher::sequencer::stepCount; ++step)
+        if (auto* p = parameters.getParameter(crusher::sequencer::stepParameterId(step, bank)))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(p->convertTo0to1(values[static_cast<size_t>(step)]));
+            p->endChangeGesture();
+        }
+    selectedWaveforms[static_cast<size_t>(bank)] = index;
+    selectedUserSequences[static_cast<size_t>(bank)] = juce::File();
+    parameters.state.setProperty("waveform" + juce::String(bank + 1), index, nullptr);
+}
+
+bool CrusherAudioProcessor::selectUserSequence(const juce::File& file, bool force, int bank)
+{
+    const juce::ScopedLock lock(midiStateLock);
+    if (!force && file == selectedUserSequences[static_cast<size_t>(bank)]) return true;
+    if (!file.existsAsFile() || file.getParentDirectory() != getSequencesDirectory()) return false;
+    const auto xml = juce::XmlDocument::parse(file);
+    if (xml == nullptr || !xml->hasTagName("CrusherSequence")) return false;
+    const auto set = [this](const juce::String& id, double value)
+    {
+        if (auto* p = parameters.getParameter(id); p != nullptr && std::isfinite(value))
+        {
+            const auto& range = p->getNormalisableRange();
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(p->convertTo0to1(juce::jlimit(range.start, range.end, static_cast<float>(value))));
+            p->endChangeGesture();
+        }
+    };
+    if (xml->hasAttribute("gateShort")) set("sequencerGateShortLength", xml->getDoubleAttribute("gateShort", 0.5));
+    if (xml->hasAttribute("gateLong")) set("sequencerGateLongLength", xml->getDoubleAttribute("gateLong", 0.9));
+    if (xml->hasAttribute("gateAttack")) set("sequencerGateAttack", xml->getDoubleAttribute("gateAttack", 2.0));
+    if (xml->hasAttribute("gateRelease")) set("sequencerGateRelease", xml->getDoubleAttribute("gateRelease", 2.0));
+    for (auto* stepElement : xml->getChildWithTagNameIterator("Step"))
+    {
+        const int step = stepElement->getIntAttribute("index", -1);
+        if (!juce::isPositiveAndBelow(step, crusher::sequencer::stepCount)) continue;
+        set(crusher::sequencer::stepParameterId(step, bank), stepElement->getDoubleAttribute("value", 1.0));
+        if (stepElement->hasAttribute("gate")) set(crusher::sequencer::gateStepParameterId(step), stepElement->getDoubleAttribute("gate", static_cast<int>(crusher::sequencer::GateStepMode::rest)));
+    }
+    selectedUserSequences[static_cast<size_t>(bank)] = file;
+    selectedWaveforms[static_cast<size_t>(bank)] = -1;
+    parameters.state.setProperty("waveform" + juce::String(bank + 1), -1, nullptr);
+    return true;
+}
+
+void CrusherAudioProcessor::dispatchMidiValue(const juce::String& id, int value)
+{
+    if (crusher::sequencer::isTargetAssignmentId(id)) return;
+    const int bank = crusher::sequencer::bankForId(id);
+    const auto base = crusher::sequencer::baseId(id);
+    if (base == "sequencerWaveform") { selectWaveform(dca::interfaceState::ccIndex(value, 14), false, bank); return; }
+    if (base == "sequencerUserSequence")
+    {
+        const auto files = listUserSequences();
+        if (!files.isEmpty()) selectUserSequence(files[dca::interfaceState::ccIndex(value, files.size())], false, bank);
+        else selectedUserSequences[static_cast<size_t>(bank)] = juce::File();
+        return;
+    }
+    if (auto* p = parameters.getParameter(id))
+    {
+        const auto snapped = p->convertTo0to1(p->convertFrom0to1(static_cast<float>(value) / 127.0f));
+        if (p->getValue() != snapped) p->setValueNotifyingHost(snapped);
     }
 }
 
@@ -479,159 +550,11 @@ void CrusherAudioProcessor::loadDefaultInterfacePreferences()
         else if (gui && line.upToFirstOccurrenceOf("=", false, false).trim().equalsIgnoreCase("ScalePercent"))
             setEditorZoomPercent(line.fromFirstOccurrenceOf("=", false, false).trim().getIntValue());
     }
-    const auto xml = juce::XmlDocument::parse(getSettingsDirectory().getChildFile("SequencerColour.xml"));
-    if (xml == nullptr || !xml->hasTagName("SequencerColour")) return;
-    std::array<float, 3> values {};
-    for (std::size_t i = 0; i < values.size(); ++i)
-    {
-        if (!xml->hasAttribute(colourIds[i])) return;
-        const auto value = xml->getDoubleAttribute(colourIds[i]);
-        if (!std::isfinite(value) || value < (i == 2 ? 0.2 : 0.0) - 0.00001 || value > 1.0) return;
-        values[i] = static_cast<float>(value);
-    }
-    for (std::size_t i = 0; i < values.size(); ++i) defaultSequencerColour[i].store(values[i]);
-    hasDefaultSequencerColour.store(true);
-    applyDefaultSequencerColour();
 }
 
-bool CrusherAudioProcessor::isSequencerColourLocked() const
+void CrusherAudioProcessor::stripInstanceProperties(juce::ValueTree& state)
 {
-    if (!hasDefaultSequencerColour.load()) return false;
-    for (std::size_t i = 0; i < colourIds.size(); ++i)
-        if (std::abs(parameters.getRawParameterValue(colourIds[i])->load() - defaultSequencerColour[i].load()) > 0.00049f)
-        {
-            colourLockSuppressed.store(false);
-            return false;
-        }
-    return !colourLockSuppressed.load();
-}
-
-void CrusherAudioProcessor::applyDefaultSequencerColour()
-{
-    if (!hasDefaultSequencerColour.load()) return;
-    for (std::size_t i = 0; i < colourIds.size(); ++i)
-        setActual(parameters, colourIds[i], defaultSequencerColour[i].load());
-}
-
-bool CrusherAudioProcessor::toggleSequencerColourLock()
-{
-    if (isSequencerColourLocked())
-    {
-        colourLockSuppressed.store(true);
-        return true;
-    }
-    std::array<float, 3> values {};
-    juce::XmlElement xml("SequencerColour");
-    for (std::size_t i = 0; i < values.size(); ++i)
-    {
-        values[i] = parameters.getRawParameterValue(colourIds[i])->load();
-        xml.setAttribute(colourIds[i], static_cast<double>(values[i]));
-    }
-    const juce::TemporaryFile temporary(getSettingsDirectory().getChildFile("SequencerColour.xml"));
-    if (!xml.writeTo(temporary.getFile()) || !temporary.overwriteTargetFileWithTemporary()) return false;
-    for (std::size_t i = 0; i < values.size(); ++i) defaultSequencerColour[i].store(values[i]);
-    hasDefaultSequencerColour.store(true);
-    colourLockSuppressed.store(false);
-    return true;
-}
-
-std::uint32_t CrusherAudioProcessor::getSequenceSelectionRevision() noexcept
-{
-    if (resetSequenceSelection.exchange(false))
-    {
-        selectedWaveform = -1;
-        selectedUserSequence.clear();
-        ++sequenceSelectionRevision;
-    }
-    return sequenceSelectionRevision;
-}
-
-void CrusherAudioProcessor::refreshUserSequences()
-{
-    (void)getSequenceSelectionRevision();
-    userSequenceRefreshTime = juce::Time::getMillisecondCounter();
-    juce::Array<juce::File> files;
-    getSequencesDirectory().findChildFiles(files, juce::File::findFiles, false, "*.crusherseq");
-    std::sort(files.begin(), files.end(), [](const juce::File& a, const juce::File& b)
-    {
-        return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension(), true) < 0;
-    });
-    if (userSequenceFiles != files)
-    {
-        userSequenceFiles = std::move(files);
-        ++sequenceSelectionRevision;
-    }
-    bool found = false;
-    for (const auto& file : userSequenceFiles)
-        if (file.getFullPathName() == selectedUserSequence) { found = true; break; }
-    if (!found && selectedUserSequence.isNotEmpty())
-    {
-        selectedUserSequence.clear();
-        ++sequenceSelectionRevision;
-    }
-}
-
-void CrusherAudioProcessor::selectWaveform(int index)
-{
-    (void)getSequenceSelectionRevision();
-    if (index < 0 || index >= 14) return;
-    const bool bipolar = parameters.getRawParameterValue("sequencerBipolar")->load() >= 0.5f;
-    const auto values = crusher::sequencer::makeWaveform(static_cast<crusher::sequencer::Waveform>(index), bipolar);
-    for (int i = 0; i < crusher::sequencer::stepCount; ++i)
-        setActual(parameters, crusher::sequencer::stepParameterId(i), values[static_cast<std::size_t>(i)]);
-    selectedWaveform = index;
-    selectedUserSequence.clear();
-    ++sequenceSelectionRevision;
-}
-
-bool CrusherAudioProcessor::selectUserSequence(int index)
-{
-    (void)getSequenceSelectionRevision();
-    if (!juce::isPositiveAndBelow(index, userSequenceFiles.size())) return false;
-    const auto file = userSequenceFiles[index];
-    const auto xml = juce::XmlDocument::parse(file);
-    if (xml == nullptr || !xml->hasTagName("CrusherSequence")) return false;
-    if (xml->hasAttribute("gateShort")) setActual(parameters, "sequencerGateShortLength", static_cast<float>(xml->getDoubleAttribute("gateShort", 0.5)));
-    if (xml->hasAttribute("gateLong")) setActual(parameters, "sequencerGateLongLength", static_cast<float>(xml->getDoubleAttribute("gateLong", 0.9)));
-    for (auto* step : xml->getChildWithTagNameIterator("Step"))
-    {
-        const auto i = step->getIntAttribute("index", -1);
-        if (!juce::isPositiveAndBelow(i, crusher::sequencer::stepCount)) continue;
-        setActual(parameters, crusher::sequencer::stepParameterId(i), static_cast<float>(step->getDoubleAttribute("value", 1.0)));
-        if (step->hasAttribute("gate")) setActual(parameters, crusher::sequencer::gateStepParameterId(i), static_cast<float>(step->getDoubleAttribute("gate", 3.0)));
-    }
-    selectedUserSequence = file.getFullPathName();
-    selectedWaveform = -1;
-    ++sequenceSelectionRevision;
-    return true;
-}
-
-void CrusherAudioProcessor::applyMidiLearnValue(const juce::String& id, int value)
-{
-    if (!isMidiLearnTarget(id)) return;
-    (void)getSequenceSelectionRevision();
-    value = juce::jlimit(0, 127, value);
-    if (id == waveformLearnId)
-    {
-        const int index = value * 14 / 128;
-        if (index != selectedWaveform) selectWaveform(index);
-        return;
-    }
-    if (id == userWaveformLearnId)
-    {
-        if (juce::Time::getMillisecondCounter() - userSequenceRefreshTime >= 1000u) refreshUserSequences();
-        const auto count = userSequenceFiles.size();
-        if (count == 0) return;
-        const auto index = static_cast<int>(static_cast<std::int64_t>(value) * count / 128);
-        if (userSequenceFiles[index].getFullPathName() != selectedUserSequence) selectUserSequence(index);
-        return;
-    }
-    if (auto* parameter = parameters.getParameter(id))
-    {
-        const float snapped = parameter->convertTo0to1(parameter->convertFrom0to1(static_cast<float>(value) / 127.0f));
-        if (parameter->getValue() != snapped) parameter->setValueNotifyingHost(snapped);
-        if (id == colourIds[0] || id == colourIds[1] || id == colourIds[2]) (void)isSequencerColourLocked();
-    }
+    state.removeProperty("editorZoomPercent", nullptr);
 }
 
 juce::File CrusherAudioProcessor::getDataDirectory()
@@ -681,6 +604,42 @@ juce::File CrusherAudioProcessor::getSequencesDirectory()
     return getDataDirectory().getChildFile("Sequences");
 }
 
+// Called only during construction, while APVTS still contains factory values.
+void CrusherAudioProcessor::ensureFactoryInitPreset()
+{
+    const auto folder = getPresetsDirectory().getChildFile("Default");
+    const auto presetFile = folder.getChildFile("INIT.crusherpreset");
+    if (presetFile.exists() || folder.createDirectory().failed())
+        return;
+
+    const auto state = factoryParameterState.createCopy();
+    if (!validateSequencerTargetState(state))
+        return;
+    const auto xml = state.createXml();
+    if (xml == nullptr)
+        return;
+
+    // Publish a complete file without replacing a user's existing INIT,
+    // even if another instance creates it while this one is writing.
+    const juce::TemporaryFile temporaryFile(presetFile);
+    if (!temporaryFile.getFile().replaceWithText(xml->toString()))
+        return;
+
+#if JUCE_WINDOWS
+    // Unlike File::moveFileTo and TemporaryFile::overwriteTargetFileWithTemporary,
+    // MoveFileW fails if the destination already exists.
+    (void) ::MoveFileW(temporaryFile.getFile().getFullPathName().toWideCharPointer(),
+                       presetFile.getFullPathName().toWideCharPointer());
+#else
+    // On non-Windows systems publish by linking the completed sibling file.
+    // The TemporaryFile destructor removes the temporary name.
+    std::error_code error;
+    std::filesystem::create_hard_link(
+        temporaryFile.getFile().getFullPathName().toStdString(),
+        presetFile.getFullPathName().toStdString(), error);
+#endif
+}
+
 juce::Result CrusherAudioProcessor::savePresetToFile(
     const juce::File& presetFile)
 {
@@ -695,11 +654,13 @@ juce::Result CrusherAudioProcessor::savePresetToFile(
     if (! parent.isDirectory() && parent.createDirectory().failed())
         return juce::Result::fail("The preset folder could not be created.");
 
+    const juce::ScopedLock lock(midiStateLock);
     auto state = parameters.copyState();
+    if (!validateSequencerTargetState(state))
+        return juce::Result::fail("Invalid sequencer targets: each parameter may be assigned only once.");
     state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
     state.removeProperty("currentPresetPath", nullptr);
-    state.removeProperty("editorZoomPercent", nullptr);
-    state.removeProperty("colourLockSuppressed", nullptr);
+    stripInstanceProperties(state);
     const auto xml = state.createXml();
     if (xml == nullptr)
         return juce::Result::fail("The plugin state could not be encoded.");
@@ -713,6 +674,20 @@ juce::Result CrusherAudioProcessor::savePresetToFile(
         "currentPresetPath", presetFile.getFullPathName(), nullptr);
     setSavedParameterState(state);
     return juce::Result::ok();
+}
+
+juce::Result CrusherAudioProcessor::completeCompatibleState(juce::ValueTree& state, bool hostState)
+{
+    using namespace crusher::sequencer;
+    return dca::presetState::complete(state, factoryParameterState, parameters,
+        stateSchemaVersion, bankCount, targetSlotCount, static_cast<int>(Waveform::sine),
+        [](int schema)
+        {
+            if (schema == stateSchemaVersion) return static_cast<int>(targets.size());
+            if (schema >= 3 && schema < stateSchemaVersion) return 149;
+            return -1;
+        },
+        isTargetAssignmentId, targetParameterId, juce::Identifier("editorZoomPercent"), hostState);
 }
 
 juce::Result CrusherAudioProcessor::loadPresetFromFile(
@@ -730,23 +705,25 @@ juce::Result CrusherAudioProcessor::loadPresetFromFile(
     if (xml == nullptr || ! xml->hasTagName("CrusherParameters"))
         return juce::Result::fail("This is not a Crusher preset.");
     auto restored = juce::ValueTree::fromXml(*xml);
-    if (static_cast<int>(restored.getProperty("schemaVersion", 0))
-        != stateSchemaVersion)
-        return juce::Result::fail(
-            "This preset does not use the current Crusher schema.");
+    if (const auto completed = completeCompatibleState(restored, false); completed.failed())
+        return completed;
 
-    const bool keepDefaultColour = isSequencerColourLocked();
+    if (!validateSequencerTargetState(restored))
+        return juce::Result::fail("Invalid sequencer targets: each parameter may be assigned only once.");
+
     restored.removeProperty("currentPresetPath", nullptr);
     for (int i = restored.getNumChildren(); --i >= 0;)
         if (restored.getChild(i).hasType("MidiLearnMappings"))
             restored.removeChild(i, nullptr);
-    restored.removeProperty("editorZoomPercent", nullptr);
-    restored.removeProperty("colourLockSuppressed", nullptr);
+    stripInstanceProperties(restored);
+    const juce::ScopedLock lock(midiStateLock);
     setSavedParameterState(restored);
     parameters.replaceState(restored);
-    colourLockSuppressed.store(false);
-    if (keepDefaultColour) applyDefaultSequencerColour();
-    resetSequenceSelection.store(true);
+    for (int bank = 0; bank < crusher::sequencer::bankCount; ++bank)
+    {
+        selectedWaveforms[static_cast<size_t>(bank)] = juce::jlimit(-1, 13, static_cast<int>(restored.getProperty("waveform" + juce::String(bank + 1), 4)));
+        selectedUserSequences[static_cast<size_t>(bank)] = juce::File();
+    }
     parameters.state.setProperty(
         "currentPresetPath", presetFile.getFullPathName(), nullptr);
     pendingProcessingReset.store(true, std::memory_order_release);
@@ -803,6 +780,15 @@ CrusherAudioProcessor::createParameterLayout()
         .withValueFromStringFunction([](const juce::String& text)
         {
             return text.getFloatValue() * 0.01f;
+        });
+    const auto targetPhaseAttributes = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float value, int)
+        {
+            return juce::String(juce::roundToInt(value * 360.0f)) + juce::String::fromUTF8("\xc2\xb0");
+        })
+        .withValueFromStringFunction([](const juce::String& text)
+        {
+            return text.getFloatValue() / 360.0f;
         });
     const auto sequencerDepthOffsetAttributes = juce::AudioParameterFloatAttributes()
         .withStringFromValueFunction([](float value, int)
@@ -1265,89 +1251,87 @@ CrusherAudioProcessor::createParameterLayout()
     layout.push_back(std::make_unique<APB>(
         juce::ParameterID(ParameterIds::bypass, 1), "Bypass", false));
 
-    layout.push_back(std::make_unique<APB>(
-        juce::ParameterID("sequencerEnabled", 1), "Sequencer Enabled", true));
-    layout.push_back(std::make_unique<APB>(
-        juce::ParameterID("sequencerHostSync", 1), "Sequencer Host Sync", true));
-    layout.push_back(std::make_unique<APC>(
-        juce::ParameterID("sequencerRate", 1), "Sequencer Rate",
-        juce::StringArray { "1/128", "1/64T", "1/64", "1/32T", "1/32",
-            "1/16T", "1/16", "1/8T", "1/8", "1/4T", "1/4", "1/2T",
-            "1/2", "1/1" }, 6));
-    layout.push_back(std::make_unique<API>(
-        juce::ParameterID("sequencerStart", 1), "Sequencer Start", 1,
-        crusher::sequencer::stepCount - 1, 1));
-    layout.push_back(std::make_unique<API>(
-        juce::ParameterID("sequencerEnd", 1), "Sequencer End", 2,
-        crusher::sequencer::stepCount, crusher::sequencer::stepCount));
-    layout.push_back(std::make_unique<APB>(
-        juce::ParameterID("sequencerRangeLink", 1),
-        "Sequencer Range Link", false));
-    layout.push_back(std::make_unique<APC>(
-        juce::ParameterID("sequencerDirection", 1), "Sequencer Direction",
-        juce::StringArray { "Loop", "Bounce", "Reverse", "Played", "Random", "Once" },
-        0));
-    layout.push_back(std::make_unique<APB>(
-        juce::ParameterID("sequencerBipolar", 1), "Sequencer Bipolar", false));
-    layout.push_back(std::make_unique<APB>(
-        juce::ParameterID("sequencerUnipolarNegative", 1),
-        "Sequencer Unipolar Negative", false));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("sequencerAttack", 1), "Sequencer Attack",
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f,
-        targetDepthAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("sequencerRelease", 1), "Sequencer Release",
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f,
-        targetDepthAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("sequencerPeak", 1), "Sequencer Depth",
-        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), 0.0f,
-        sequencerDepthOffsetAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("sequencerMove", 1), "Sequencer Offset",
-        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), 0.0f,
-        sequencerDepthOffsetAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("sequencerHue", 1), "Sequencer Hue",
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.5f));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("sequencerSaturation", 1), "Sequencer Saturation",
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.5f));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("sequencerLuminance", 1), "Sequencer Luminance",
-        juce::NormalisableRange<float>(0.2f, 1.0f, 0.001f), 0.5f));
-
-    for (int step = 0; step < crusher::sequencer::stepCount; ++step)
-        layout.push_back(std::make_unique<APF>(
-            juce::ParameterID(crusher::sequencer::stepParameterId(step), 1),
-            "Sequencer Step " + juce::String(step + 1),
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0001f), 1.0f));
-
-    juce::StringArray targetNames { "None" };
-    for (const auto& target : crusher::sequencer::targets)
-        targetNames.add(target.displayName);
-    for (int slot = 0; slot < crusher::sequencer::targetSlotCount; ++slot)
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("sequencerMasterEnabled", 1), "Sequencer Master Enabled", true));
+    const auto defaultSteps = crusher::sequencer::makeWaveform(crusher::sequencer::Waveform::sine, false);
+    for (int bank = 0; bank < crusher::sequencer::bankCount; ++bank)
     {
-        layout.push_back(std::make_unique<APC>(
-            juce::ParameterID(crusher::sequencer::targetParameterId(slot), 1),
-            "Sequencer Target " + juce::String(slot + 1), targetNames, 0));
+        const auto bankName = "SEQ " + juce::String(bank + 1);
         layout.push_back(std::make_unique<APB>(
-            juce::ParameterID(
-                crusher::sequencer::targetEnabledParameterId(slot), 1),
-            "Sequencer Target " + juce::String(slot + 1) + " Enabled", true));
-        layout.push_back(std::make_unique<APF>(
-            juce::ParameterID(
-                crusher::sequencer::targetDepthParameterId(slot), 1),
-            "Sequencer Target " + juce::String(slot + 1) + " Depth",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 1.0f,
-            targetDepthAttributes));
-    }
-
-    for (int slot = 0; slot < envelopeSlotCount; ++slot)
+            juce::ParameterID(crusher::sequencer::bankId("sequencerEnabled", bank), 1), bankName + " Enabled", bank == 0));
+        layout.push_back(std::make_unique<APB>(
+            juce::ParameterID(crusher::sequencer::bankId("sequencerHostSync", bank), 1), bankName + " Host Sync", true));
         layout.push_back(std::make_unique<APC>(
-            juce::ParameterID("envTarget" + juce::String(slot + 1), 1),
-            "Envelope Target " + juce::String(slot + 1), targetNames, 0));
+            juce::ParameterID(crusher::sequencer::bankId("sequencerRate", bank), 1), bankName + " Rate",
+            juce::StringArray { "1/128", "1/64T", "1/64", "1/32T", "1/32",
+                "1/16T", "1/16", "1/8T", "1/8", "1/4T", "1/4", "1/2T",
+                "1/2", "1/1" }, 6));
+        layout.push_back(std::make_unique<API>(
+            juce::ParameterID(crusher::sequencer::bankId("sequencerStart", bank), 1), bankName + " Start", 1,
+            crusher::sequencer::stepCount - 1, 1));
+        layout.push_back(std::make_unique<API>(
+            juce::ParameterID(crusher::sequencer::bankId("sequencerEnd", bank), 1), bankName + " End", 2,
+            crusher::sequencer::stepCount, crusher::sequencer::stepCount));
+        layout.push_back(std::make_unique<APB>(
+            juce::ParameterID(crusher::sequencer::bankId("sequencerRangeLink", bank), 1),
+            bankName + " Range Link", false));
+        layout.push_back(std::make_unique<APC>(
+            juce::ParameterID(crusher::sequencer::bankId("sequencerDirection", bank), 1), bankName + " Direction",
+            juce::StringArray { "Forward", "Bounce", "Reverse", "Played", "Random", "Once" },
+            0));
+        layout.push_back(std::make_unique<APB>(
+            juce::ParameterID(crusher::sequencer::bankId("sequencerBipolar", bank), 1), bankName + " Bipolar", false));
+        layout.push_back(std::make_unique<APB>(
+            juce::ParameterID(crusher::sequencer::bankId("sequencerUnipolarNegative", bank), 1),
+            bankName + " Unipolar Negative", false));
+        layout.push_back(std::make_unique<APF>(
+            juce::ParameterID(crusher::sequencer::bankId("sequencerAttack", bank), 1), bankName + " Attack",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f,
+            targetDepthAttributes));
+        layout.push_back(std::make_unique<APF>(
+            juce::ParameterID(crusher::sequencer::bankId("sequencerRelease", bank), 1), bankName + " Release",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f,
+            targetDepthAttributes));
+        layout.push_back(std::make_unique<APF>(
+            juce::ParameterID(crusher::sequencer::bankId("sequencerPeak", bank), 1), bankName + " Depth",
+            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), 0.0f,
+            sequencerDepthOffsetAttributes));
+        layout.push_back(std::make_unique<APF>(
+            juce::ParameterID(crusher::sequencer::bankId("sequencerMove", bank), 1), bankName + " Offset",
+            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), 0.0f,
+            sequencerDepthOffsetAttributes));
+        for (int step = 0; step < crusher::sequencer::stepCount; ++step)
+            layout.push_back(std::make_unique<APF>(
+                juce::ParameterID(crusher::sequencer::stepParameterId(step, bank), 1),
+                bankName + " Step " + juce::String(step + 1),
+                juce::NormalisableRange<float>(0.0f, 1.0f, 0.0001f), defaultSteps[static_cast<size_t>(step)]));
+
+        juce::StringArray targetNames { "None" };
+        for (const auto& target : crusher::sequencer::targets)
+            targetNames.add(target.displayName);
+        for (int slot = 0; slot < crusher::sequencer::targetSlotCount; ++slot)
+        {
+            layout.push_back(std::make_unique<APC>(
+                juce::ParameterID(crusher::sequencer::targetParameterId(slot, bank), 1),
+                bankName + " Target " + juce::String(slot + 1), targetNames, 0,
+                juce::AudioParameterChoiceAttributes().withAutomatable(false)));
+            layout.push_back(std::make_unique<APB>(
+                juce::ParameterID(
+                    crusher::sequencer::targetEnabledParameterId(slot, bank), 1),
+                bankName + " Target " + juce::String(slot + 1) + " Enabled", true));
+            layout.push_back(std::make_unique<APF>(
+                juce::ParameterID(
+                    crusher::sequencer::targetDepthParameterId(slot, bank), 1),
+                bankName + " Target " + juce::String(slot + 1) + " Depth",
+                juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 1.0f,
+                targetDepthAttributes));
+            layout.push_back(std::make_unique<APF>(
+                juce::ParameterID(crusher::sequencer::targetPhaseParameterId(slot, bank), 1),
+                bankName + " Target " + juce::String(slot + 1) + " Phase",
+                juce::NormalisableRange<float>(0.0f, 1.0f, 1.0f / 360.0f), 0.0f,
+                targetPhaseAttributes));
+        }
+
+    }
 
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID("sequencerGateShortLength", 1),
@@ -1368,6 +1352,24 @@ CrusherAudioProcessor::createParameterLayout()
     layout.push_back(std::make_unique<APC>(
         juce::ParameterID("sequencerGateMode", 1), "Sequencer Gate Mode",
         juce::StringArray { "Input", "Effect", "Output", "Off" }, 0));
+
+    const auto gateTimeAttributes = juce::AudioParameterFloatAttributes()
+        .withLabel("ms")
+        .withStringFromValueFunction([](float value, int) { return juce::String(value, 1) + " ms"; })
+        .withValueFromStringFunction([](const juce::String& text) { return text.getFloatValue(); });
+    for (const auto* id : { "sequencerGateAttack", "sequencerGateRelease" })
+        layout.push_back(std::make_unique<APF>(juce::ParameterID(id, 1),
+            juce::String(id) == "sequencerGateAttack" ? "Gate Attack" : "Gate Release",
+            juce::NormalisableRange<float>(1.0f, 100.0f, 0.1f), 2.0f, gateTimeAttributes));
+
+    // Retain the existing ENV destination catalogue independently of the SEQ banks.
+    juce::StringArray envelopeTargetNames { "None" };
+    for (int i = 0; i < crusher::sequencer::originalTargetCount; ++i)
+        envelopeTargetNames.add(crusher::sequencer::targets[static_cast<size_t>(i)].displayName);
+    for (int slot = 0; slot < envelopeSlotCount; ++slot)
+        layout.push_back(std::make_unique<APC>(
+            juce::ParameterID("envTarget" + juce::String(slot + 1), 1),
+            "Envelope Target " + juce::String(slot + 1), envelopeTargetNames, 0));
 
     // Codec: an original model with five independent, host-automatable controls.
     // The new type is appended to preserve all existing numeric type IDs.
@@ -1590,39 +1592,47 @@ void CrusherAudioProcessor::bindParameterPointers()
     raw.mix = bind(ParameterIds::mix);
     raw.output = bind(ParameterIds::output);
     raw.bypass = bind(ParameterIds::bypass);
-    raw.sequencerEnabled = bind("sequencerEnabled");
-    raw.sequencerHostSync = bind("sequencerHostSync");
-    raw.sequencerRate = bind("sequencerRate");
-    raw.sequencerStart = bind("sequencerStart");
-    raw.sequencerEnd = bind("sequencerEnd");
-    raw.sequencerDirection = bind("sequencerDirection");
-    raw.sequencerBipolar = bind("sequencerBipolar");
-    raw.sequencerUnipolarNegative = bind("sequencerUnipolarNegative");
-    raw.sequencerAttack = bind("sequencerAttack");
-    raw.sequencerRelease = bind("sequencerRelease");
-    raw.sequencerPeak = bind("sequencerPeak");
-    raw.sequencerMove = bind("sequencerMove");
+    masterSequencerEnabled = bind("sequencerMasterEnabled");
+    for (int bank = 0; bank < crusher::sequencer::bankCount; ++bank)
+    {
+        auto& bankRaw = bank == 0 ? raw : extraBanks[static_cast<size_t>(bank - 1)];
+        bankRaw.sequencerEnabled = bind(crusher::sequencer::bankId("sequencerEnabled", bank));
+        bankRaw.sequencerHostSync = bind(crusher::sequencer::bankId("sequencerHostSync", bank));
+        bankRaw.sequencerRate = bind(crusher::sequencer::bankId("sequencerRate", bank));
+        bankRaw.sequencerStart = bind(crusher::sequencer::bankId("sequencerStart", bank));
+        bankRaw.sequencerEnd = bind(crusher::sequencer::bankId("sequencerEnd", bank));
+        bankRaw.sequencerDirection = bind(crusher::sequencer::bankId("sequencerDirection", bank));
+        bankRaw.sequencerBipolar = bind(crusher::sequencer::bankId("sequencerBipolar", bank));
+        bankRaw.sequencerUnipolarNegative = bind(crusher::sequencer::bankId("sequencerUnipolarNegative", bank));
+        bankRaw.sequencerAttack = bind(crusher::sequencer::bankId("sequencerAttack", bank));
+        bankRaw.sequencerRelease = bind(crusher::sequencer::bankId("sequencerRelease", bank));
+        bankRaw.sequencerPeak = bind(crusher::sequencer::bankId("sequencerPeak", bank));
+        bankRaw.sequencerMove = bind(crusher::sequencer::bankId("sequencerMove", bank));
+        for (int step = 0; step < crusher::sequencer::stepCount; ++step)
+        {
+            const auto index = static_cast<size_t>(step);
+            bankRaw.sequencerSteps[index] = bind(
+                crusher::sequencer::stepParameterId(step, bank));
+        }
+        for (int slot = 0; slot < crusher::sequencer::targetSlotCount; ++slot)
+        {
+            const auto index = static_cast<size_t>(slot);
+            bankRaw.sequencerTargets[index] = bind(
+                crusher::sequencer::targetParameterId(slot, bank));
+            bankRaw.sequencerTargetEnabled[index] = bind(
+                crusher::sequencer::targetEnabledParameterId(slot, bank));
+            bankRaw.sequencerTargetDepth[index] = bind(
+                crusher::sequencer::targetDepthParameterId(slot, bank));
+            bankRaw.sequencerTargetPhase[index] = bind(crusher::sequencer::targetPhaseParameterId(slot, bank));
+        }
+    }
     raw.sequencerGateShortLength = bind("sequencerGateShortLength");
     raw.sequencerGateLongLength = bind("sequencerGateLongLength");
+    raw.sequencerGateAttack = bind("sequencerGateAttack");
+    raw.sequencerGateRelease = bind("sequencerGateRelease");
     raw.sequencerGateMode = bind("sequencerGateMode");
     for (int step = 0; step < crusher::sequencer::stepCount; ++step)
-    {
-        const auto index = static_cast<size_t>(step);
-        raw.sequencerSteps[index] = bind(
-            crusher::sequencer::stepParameterId(step));
-        raw.sequencerGateSteps[index] = bind(
-            crusher::sequencer::gateStepParameterId(step));
-    }
-    for (int slot = 0; slot < crusher::sequencer::targetSlotCount; ++slot)
-    {
-        const auto index = static_cast<size_t>(slot);
-        raw.sequencerTargets[index] = bind(
-            crusher::sequencer::targetParameterId(slot));
-        raw.sequencerTargetEnabled[index] = bind(
-            crusher::sequencer::targetEnabledParameterId(slot));
-        raw.sequencerTargetDepth[index] = bind(
-            crusher::sequencer::targetDepthParameterId(slot));
-    }
+        raw.sequencerGateSteps[static_cast<size_t>(step)] = bind(crusher::sequencer::gateStepParameterId(step));
     for (size_t target = 0; target < crusher::sequencer::targets.size(); ++target)
         sequencerTargetParameters[target] = parameters.getParameter(
             crusher::sequencer::targets[target].parameterId);
@@ -1635,18 +1645,145 @@ float CrusherAudioProcessor::load(const std::atomic<float>* value) noexcept
     return std::isfinite(loaded) ? loaded : 0.0f;
 }
 
-bool CrusherAudioProcessor::isSequencerTargetAssigned(int targetChoice) const noexcept
+crusher::sequencer::TargetLayout CrusherAudioProcessor::sequencerTargetLayout() const noexcept
 {
-    if (targetChoice <= 0)
-        return false;
-    for (size_t slot = 0; slot < raw.sequencerTargets.size(); ++slot)
-        if (load(raw.sequencerTargetEnabled[slot]) >= 0.5f
-            && static_cast<int>(std::lround(load(raw.sequencerTargets[slot])))
-                   == targetChoice)
-            return true;
-    return false;
+    crusher::sequencer::TargetLayout layout;
+    for (int bank = 0; bank < crusher::sequencer::bankCount; ++bank)
+    {
+        const auto& bankRaw = bankPointers(bank);
+        for (size_t slot = 0; slot < bankRaw.sequencerTargets.size(); ++slot)
+            layout.choices[static_cast<size_t>(bank)][slot] = juce::roundToInt(load(bankRaw.sequencerTargets[slot]));
+    }
+    return layout;
 }
 
+bool CrusherAudioProcessor::validateSequencerTargetState(const juce::ValueTree& state)
+{
+    using namespace crusher::sequencer;
+    TargetLayout layout;
+    for (int bank = 0; bank < bankCount; ++bank)
+        for (int slot = 0; slot < targetSlotCount; ++slot)
+        {
+            const auto id = targetParameterId(slot, bank);
+            int matches = 0;
+            for (int i = 0; i < state.getNumChildren(); ++i)
+            {
+                const auto child = state.getChild(i);
+                if (child.getProperty("id").toString() != id) continue;
+                if (++matches != 1 || !child.hasProperty("value")) return false;
+                const auto valueText = child.getProperty("value").toString();
+                const auto* begin = valueText.toRawUTF8();
+                const auto* end = begin + valueText.getNumBytesAsUTF8();
+                double value = 0.0;
+                const auto parsed = std::from_chars(begin, end, value);
+                if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(value) || value < 0.0
+                    || value > static_cast<double>(targets.size()) || std::floor(value) != value) return false;
+                layout.choices[static_cast<size_t>(bank)][static_cast<size_t>(slot)] = static_cast<int>(value);
+            }
+            if (matches != 1) return false;
+        }
+    return layout.valid();
+}
+
+int CrusherAudioProcessor::assignedSequencerBank(int targetChoice) const noexcept
+{
+    if (!crusher::sequencer::TargetLayout::validChoice(targetChoice)) return -1;
+    // Label colour follows ownership, not enabled state.
+    for (int bank = 0; bank < crusher::sequencer::bankCount; ++bank)
+        for (auto* choice : bankPointers(bank).sequencerTargets)
+            if (juce::roundToInt(load(choice)) == targetChoice) return bank;
+    return -1;
+}
+
+dca::targetOwnership::DropPlan CrusherAudioProcessor::planSequencerTargetDrop(int choice, int bank) const noexcept
+{
+    return sequencerTargetLayout().plan(choice, bank);
+}
+
+void CrusherAudioProcessor::setSequencerTargetValue(const juce::String& id, float value)
+{
+    if (auto* parameter = parameters.getParameter(id))
+    {
+        const auto normalised = parameter->convertTo0to1(value);
+        if (parameter->getValue() == normalised) return;
+        parameter->beginChangeGesture();
+        parameter->setValueNotifyingHost(normalised);
+        parameter->endChangeGesture();
+    }
+}
+
+bool CrusherAudioProcessor::commitSequencerTargetDrop(int choice, int bank, dca::targetOwnership::Location expectedOwner)
+{
+    using namespace crusher::sequencer;
+    using dca::targetOwnership::DropKind;
+    {
+        const juce::ScopedLock lock(midiStateLock);
+        // Recheck ownership and capacity after the asynchronous confirmation.
+        const auto plan = sequencerTargetLayout().plan(choice, bank);
+        if (!(plan.source == expectedOwner)) return false;
+        if (plan.kind == DropKind::unchanged) return true;
+        if (plan.kind != DropKind::add && plan.kind != DropKind::move) return false;
+        const int slot = plan.destination.slot;
+        if (plan.kind == DropKind::move)
+        {
+            const auto& source = bankPointers(plan.source.bank);
+            const auto index = static_cast<size_t>(plan.source.slot);
+            const auto depth = load(source.sequencerTargetDepth[index]);
+            const auto phase = load(source.sequencerTargetPhase[index]);
+            const auto enabled = load(source.sequencerTargetEnabled[index]);
+            // Clear source before publishing destination; no duplicate exists during the edit.
+            setSequencerTargetValue(targetParameterId(plan.source.slot, plan.source.bank), 0.0f);
+            setSequencerTargetValue(targetDepthParameterId(slot, bank), depth);
+            setSequencerTargetValue(targetPhaseParameterId(slot, bank), phase);
+            setSequencerTargetValue(targetEnabledParameterId(slot, bank), enabled);
+        }
+        else
+        {
+            setSequencerTargetValue(targetPhaseParameterId(slot, bank), 0.0f);
+            setSequencerTargetValue(targetEnabledParameterId(slot, bank), 1.0f);
+        }
+        setSequencerTargetValue(targetParameterId(slot, bank), static_cast<float>(choice));
+    }
+    updateHostDisplay(juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
+    return true;
+}
+
+void CrusherAudioProcessor::removeSequencerTarget(int bank, int slot)
+{
+    using namespace crusher::sequencer;
+    if (!juce::isPositiveAndBelow(bank, bankCount) || !juce::isPositiveAndBelow(slot, targetSlotCount)) return;
+    {
+        const juce::ScopedLock lock(midiStateLock);
+        setSequencerTargetValue(targetParameterId(slot, bank), 0.0f);
+    }
+    updateHostDisplay(juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
+}
+
+void CrusherAudioProcessor::randomiseSequencerTargets(int bank)
+{
+    using namespace crusher::sequencer;
+    if (!juce::isPositiveAndBelow(bank, bankCount)) return;
+    {
+        const juce::ScopedLock lock(midiStateLock);
+        const auto layout = sequencerTargetLayout();
+        if (!layout.valid()) return;
+        juce::Random random;
+        const auto replacement = layout.randomBank(bank, [&random](int count) { return random.nextInt(count); });
+        // Clear the whole edited bank before reassigning, so slot permutations cannot duplicate targets.
+        for (int slot = 0; slot < targetSlotCount; ++slot)
+            setSequencerTargetValue(targetParameterId(slot, bank), 0.0f);
+        for (int slot = 0; slot < targetSlotCount; ++slot)
+        {
+            setSequencerTargetValue(targetEnabledParameterId(slot, bank), random.nextBool() ? 1.0f : 0.0f);
+            setSequencerTargetValue(targetDepthParameterId(slot, bank), random.nextFloat());
+            setSequencerTargetValue(targetParameterId(slot, bank), static_cast<float>(replacement[static_cast<size_t>(slot)]));
+        }
+    }
+    updateHostDisplay(juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
+}
+
+bool CrusherAudioProcessor::isSequencerTargetAssigned(int targetChoice) const noexcept
+{ return assignedSequencerBank(targetChoice) >= 0; }
 bool CrusherAudioProcessor::isEnvelopeChoiceAssigned(int choice) const noexcept
 {
     if (choice <= 0) return false;
@@ -1674,7 +1811,7 @@ int CrusherAudioProcessor::getEnvelopeAssignmentCount() const noexcept
 bool CrusherAudioProcessor::assignEnvelopeTarget(const juce::String& parameterId)
 {
     const int choice = crusher::sequencer::targetChoiceForParameter(parameterId);
-    if (choice <= 0) return false;
+    if (choice <= 0 || choice > crusher::sequencer::originalTargetCount) return false;
     if (isEnvelopeChoiceAssigned(choice)) return true;
     for (int slot = 0; slot < envelopeSlotCount; ++slot)
         if (juce::roundToInt(load(raw.envTargets[static_cast<size_t>(slot)])) == 0)
@@ -1753,75 +1890,29 @@ float CrusherAudioProcessor::envelopeModulatedValue(
     return parameter->convertFrom0to1(altered);
 }
 
-float CrusherAudioProcessor::sequencerTargetDepth(int targetChoice) const noexcept
+float CrusherAudioProcessor::applySequencerFrames(int targetChoice, float baseValue,
+    const std::array<crusher::sequencer::ModulationFrame, crusher::sequencer::bankCount>& frames) const noexcept
 {
-    if (targetChoice <= 0)
-        return 1.0f;
-    for (size_t slot = 0; slot < raw.sequencerTargets.size(); ++slot)
-        if (load(raw.sequencerTargetEnabled[slot]) >= 0.5f
-            && static_cast<int>(std::lround(load(raw.sequencerTargets[slot])))
-                   == targetChoice)
-            return juce::jlimit(
-                0.0f, 1.0f, load(raw.sequencerTargetDepth[slot]));
-    return 1.0f;
+    if (targetChoice <= 0 || targetChoice > static_cast<int>(sequencerTargetParameters.size())) return baseValue;
+    auto* parameter = sequencerTargetParameters[static_cast<size_t>(targetChoice - 1)];
+    if (parameter == nullptr) return baseValue;
+    bool assigned = false;
+    for (const auto& frame : frames) assigned = assigned || frame[static_cast<size_t>(targetChoice)].assigned;
+    auto& animated = sequencerAnimatedNormalised[static_cast<size_t>(targetChoice - 1)];
+    if (!assigned) { animated.store(-1.0f, std::memory_order_relaxed); return baseValue; }
+    const float base = juce::jlimit(0.0f, 1.0f, parameter->convertTo0to1(baseValue));
+    const float value = crusher::sequencer::combineModulation(base, frames, targetChoice);
+    animated.store(value, std::memory_order_relaxed);
+    return parameter->convertFrom0to1(value);
 }
-
-float CrusherAudioProcessor::sequencerModulatedValue(
-    int targetChoice, float baseValue, float canonicalSequenceValue,
-    bool bipolar, bool unipolarNegative,
-    juce::RangedAudioParameter* valueParameter) const noexcept
-{
-    if (! isSequencerTargetAssigned(targetChoice)
-        || targetChoice > static_cast<int>(sequencerTargetParameters.size()))
-        return baseValue;
-    auto* parameter = valueParameter != nullptr
-        ? valueParameter
-        : sequencerTargetParameters[static_cast<size_t>(targetChoice - 1)];
-    if (parameter == nullptr)
-        return baseValue;
-
-    canonicalSequenceValue = crusher::sequencer::applyTargetDepth(
-        canonicalSequenceValue, bipolar, sequencerTargetDepth(targetChoice));
-    const float baseNormalised = juce::jlimit(
-        0.0f, 1.0f, parameter->convertTo0to1(baseValue));
-    float modulatedNormalised = baseNormalised;
-    if (bipolar)
-    {
-        const float deviation = 2.0f * canonicalSequenceValue - 1.0f;
-        const float radius = juce::jmin(
-            baseNormalised, 1.0f - baseNormalised);
-        modulatedNormalised = baseNormalised + deviation * radius;
-    }
-    else
-    {
-        const float amount = juce::jlimit(
-            0.0f, 1.0f, 2.0f * canonicalSequenceValue - 1.0f);
-        modulatedNormalised = unipolarNegative
-            ? baseNormalised - amount * baseNormalised
-            : baseNormalised + amount * (1.0f - baseNormalised);
-    }
-    modulatedNormalised = juce::jlimit(
-        0.0f, 1.0f, modulatedNormalised);
-    sequencerAnimatedNormalised[static_cast<size_t>(targetChoice - 1)].store(
-        modulatedNormalised, std::memory_order_relaxed);
-    return parameter->convertFrom0to1(modulatedNormalised);
-}
-
-std::optional<float> CrusherAudioProcessor::getSequencerAnimatedNormalised(
-    const juce::String& parameterId) const noexcept
+std::optional<float> CrusherAudioProcessor::getSequencerAnimatedNormalised(const juce::String& parameterId) const noexcept
 {
     const int choice = crusher::sequencer::targetChoiceForParameter(parameterId);
-    if (choice <= 0
-        || choice > static_cast<int>(sequencerAnimatedNormalised.size())
-        || ! ((load(raw.sequencerEnabled) >= 0.5f
-               && isSequencerTargetAssigned(choice))
-              || (load(raw.envEnabled) >= 0.5f
-               && isEnvelopeChoiceAssigned(choice))))
-        return std::nullopt;
-    const float value = sequencerAnimatedNormalised[
-        static_cast<size_t>(choice - 1)].load(std::memory_order_relaxed);
-    if (! std::isfinite(value) || value < 0.0f)
-        return std::nullopt;
+    if (choice <= 0 || choice > static_cast<int>(sequencerAnimatedNormalised.size())
+        || !((load(masterSequencerEnabled) >= 0.5f && isSequencerTargetAssigned(choice))
+             || (load(raw.envEnabled) >= 0.5f && isEnvelopeChoiceAssigned(choice)))) return std::nullopt;
+    const float value = sequencerAnimatedNormalised[static_cast<size_t>(choice - 1)].load(std::memory_order_relaxed);
+    if (!std::isfinite(value) || value < 0.0f) return std::nullopt;
     return juce::jlimit(0.0f, 1.0f, value);
 }
 
@@ -2029,11 +2120,10 @@ void CrusherAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     resetSmoother(distortionTypeCrossfade, 1.0f);
     resetSmoother(graphicEQEnabledValue,
         load(raw.eqEnabled) >= 0.5f ? 1.0f : 0.0f);
-    sequencerFreePhase = 0.0;
-    sequencerHeldNotes = 0;
-    sequencerOnceRunning = false;
-    previousSequencerCanonical = 1.0f;
-    sequencerGateGain = 1.0f;
+    bankClocks = {};
+    previousFrames = {};
+    sequencerDisplaySteps.store(0, std::memory_order_relaxed);
+    sequencerGateEnvelopes.reset();
 }
 
 void CrusherAudioProcessor::releaseResources()
@@ -2051,7 +2141,7 @@ void CrusherAudioProcessor::releaseResources()
     combProcessor.reset();
     graphicEQ.reset();
     humpProcessor.reset();
-    activeSequencerStep.store(-1, std::memory_order_relaxed);
+    sequencerDisplaySteps.store(0, std::memory_order_relaxed);
 }
 
 float CrusherAudioProcessor::nextNoiseSample(uint32_t& state) noexcept
@@ -2140,167 +2230,214 @@ void CrusherAudioProcessor::processBlock(
         envelopeMeter.store(0.0f, std::memory_order_relaxed);
     }
 
-    const bool sequenceEnabled = load(raw.sequencerEnabled) >= 0.5f;
-    const bool hostSync = load(raw.sequencerHostSync) >= 0.5f;
-    const auto direction = static_cast<crusher::sequencer::Direction>(
-        juce::jlimit(0, 5, static_cast<int>(std::lround(
-            load(raw.sequencerDirection)))));
-
-    juce::Optional<juce::AudioPlayHead::PositionInfo> hostPosition;
-    if (sequenceEnabled && hostSync
-        && direction != crusher::sequencer::Direction::played)
-        if (auto* playhead = getPlayHead())
-            hostPosition = playhead->getPosition();
-    double bpm = 120.0;
-    if (hostPosition.hasValue())
-        if (const auto hostBpm = hostPosition->getBpm())
-            if (std::isfinite(*hostBpm) && *hostBpm > 0.0)
-                bpm = juce::jlimit(10.0, 1000.0, *hostBpm);
-
-    const bool onceMode = direction == crusher::sequencer::Direction::once;
-    int onceTriggerOffset = 0;
-    bool phraseTriggered = false;
-    if (! sequenceEnabled || ! onceMode)
-        sequencerOnceRunning = false;
-    if (sequenceEnabled && onceMode)
+    using namespace crusher::sequencer;
+    const bool masterEnabled = load(masterSequencerEnabled) >= 0.5f;
+    const int gateMode = juce::jlimit(
+        0, 3, juce::roundToInt(load(raw.sequencerGateMode)));
+    const bool gateEnabled = gateMode != 3;
+    struct GateClock { bool enabled = false, once = false, running = false; double phase = 0.0, increment = 0.0; int length = 32, first = 0, last = 31; Direction direction = Direction::loop; } gateClock;
+    std::array<int, bankCount> displaySteps { -1, -1, -1 };
+    // Snapshot all slot choices once per block, including disabled banks/targets.
+    // Even if a host writes a structural choice directly, only one owner may modulate.
+    const auto targetLayout = masterEnabled ? sequencerTargetLayout() : TargetLayout {};
+    const auto owners = targetLayout.owners();
+    auto priorFrames = previousFrames;
+    for (int bank = 0; bank < bankCount; ++bank)
+        if (!masterEnabled || load(bankPointers(bank).sequencerEnabled) < 0.5f) priorFrames[static_cast<size_t>(bank)] = {};
+    // Discard a previous-block modulation sample if its target has moved or been removed.
+    for (int bank = 0; bank < bankCount; ++bank)
+        for (size_t choice = 1; choice < owners.size(); ++choice)
+            if (priorFrames[static_cast<size_t>(bank)][choice].assigned && owners[choice].bank != bank)
+                priorFrames[static_cast<size_t>(bank)][choice] = {};
+    std::array<ModulationFrame, bankCount> frames {};
+    for (int bank = 0; bank < bankCount; ++bank)
     {
-        for (const auto metadata : midi)
-            if (metadata.getMessage().isNoteOn())
-            {
-                phraseTriggered = true;
-                onceTriggerOffset = juce::jlimit(0, sampleCount - 1, metadata.samplePosition);
-            }
-        if (phraseTriggered)
+        const auto& bankRaw = bankPointers(bank);
+        auto& clock = bankClocks[static_cast<size_t>(bank)];
+        const bool sequenceEnabled = masterEnabled && load(bankRaw.sequencerEnabled) >= 0.5f;
+        // Bank 1 supplies the shared Gate clock even with modulation disabled.
+        const bool clockEnabled = sequenceEnabled || (bank == 0 && gateEnabled);
+        if (!clockEnabled)
         {
-            sequencerOnceRunning = true;
-            previousSequencerCanonical = 0.5f;
+            clock.heldNotes = 0; clock.onceRunning = false;
+            continue;
         }
-    }
-    if (sequenceEnabled && direction == crusher::sequencer::Direction::played)
-    {
-        for (const auto metadata : midi)
+        const bool hostSync = load(bankRaw.sequencerHostSync) >= 0.5f;
+        const auto direction = static_cast<crusher::sequencer::Direction>(
+            juce::jlimit(0, 5, static_cast<int>(std::lround(
+                load(bankRaw.sequencerDirection)))));
+
+        juce::Optional<juce::AudioPlayHead::PositionInfo> hostPosition;
+        if (clockEnabled && hostSync
+            && direction != crusher::sequencer::Direction::played)
+            if (auto* playhead = getPlayHead())
+                hostPosition = playhead->getPosition();
+        double bpm = 120.0;
+        if (hostPosition.hasValue())
+            if (const auto hostBpm = hostPosition->getBpm())
+                if (std::isfinite(*hostBpm) && *hostBpm > 0.0)
+                    bpm = juce::jlimit(10.0, 1000.0, *hostBpm);
+
+        const bool onceMode = direction == crusher::sequencer::Direction::once;
+        int onceTriggerOffset = 0;
+        bool phraseTriggered = false;
+        if (! onceMode)
+            clock.onceRunning = false;
+        if (clockEnabled && onceMode)
         {
-            const auto message = metadata.getMessage();
-            if (message.isNoteOn())
-            {
-                if (sequencerHeldNotes == 0)
+            for (const auto metadata : midi)
+                if (metadata.getMessage().isNoteOn())
+                {
                     phraseTriggered = true;
-                ++sequencerHeldNotes;
-            }
-            else if (message.isNoteOff())
-                sequencerHeldNotes = juce::jmax(0, sequencerHeldNotes - 1);
-            else if (message.isAllNotesOff() || message.isAllSoundOff())
-                sequencerHeldNotes = 0;
-        }
-    }
-    else
-        sequencerHeldNotes = 0;
-
-    std::array<float, crusher::sequencer::stepCount> steps {};
-    float sequenceMinimum = 1.0f;
-    float sequenceMaximum = 0.0f;
-    for (int step = 0; step < crusher::sequencer::stepCount; ++step)
-    {
-        const auto index = static_cast<size_t>(step);
-        steps[index] = juce::jlimit(
-            0.0f, 1.0f, load(raw.sequencerSteps[index]));
-        sequenceMinimum = juce::jmin(sequenceMinimum, steps[index]);
-        sequenceMaximum = juce::jmax(sequenceMaximum, steps[index]);
-    }
-    const bool bipolar = load(raw.sequencerBipolar) >= 0.5f;
-    const bool unipolarNegative = ! bipolar
-        && load(raw.sequencerUnipolarNegative) >= 0.5f;
-    const bool sequenceModulating = sequenceEnabled && (! onceMode || sequencerOnceRunning);
-    const auto modulatedPrevious = [this, sequenceModulating, bipolar,
-                                    unipolarNegative](
-        int target, const std::atomic<float>* parameter)
-    {
-        const float base = load(parameter);
-        const float sequencedBase = sequenceModulating
-            ? sequencerModulatedValue(target, base,
-                previousSequencerCanonical, bipolar, unipolarNegative)
-            : base;
-        return envelopeModulatedValue(target, sequencedBase);
-    };
-    const float peak = juce::jlimit(-1.0f, 1.0f, modulatedPrevious(
-        crusher::sequencer::sequencerDepthTargetChoice, raw.sequencerPeak));
-    const float move = juce::jlimit(-1.0f, 1.0f, modulatedPrevious(
-        crusher::sequencer::sequencerOffsetTargetChoice, raw.sequencerMove));
-    if (sequenceEnabled
-        && (std::abs(peak) > 0.000001f || std::abs(move) > 0.000001f))
-        for (auto& value : steps)
-            value = crusher::sequencer::applyDepthOffset(
-                value, sequenceMinimum, sequenceMaximum,
-                peak, move, bipolar);
-
-    const int rate = juce::jlimit(
-        0, crusher::sequencer::rateChoiceCount - 1,
-        static_cast<int>(std::lround(load(raw.sequencerRate))));
-    const double beatsPerStep = crusher::sequencer::beatsForRate(rate);
-    const double phaseIncrement = bpm / (
-        60.0 * beatsPerStep * currentSampleRate);
-    if (phraseTriggered)
-        sequencerFreePhase = onceMode ? -static_cast<double>(onceTriggerOffset) * phaseIncrement : 0.0;
-    double gatePhaseAtBlockStart = sequencerFreePhase;
-    double sequencePhase = sequencerFreePhase
-        + 0.5 * static_cast<double>(sampleCount) * phaseIncrement;
-    if (sequenceEnabled && hostSync
-        && direction != crusher::sequencer::Direction::played && ! onceMode
-        && hostPosition.hasValue())
-        if (const auto ppq = hostPosition->getPpqPosition())
-            if (std::isfinite(*ppq))
+                    onceTriggerOffset = juce::jlimit(0, sampleCount - 1, metadata.samplePosition);
+                }
+            if (phraseTriggered)
             {
-                sequencePhase = *ppq / beatsPerStep;
-                gatePhaseAtBlockStart = sequencePhase;
+                clock.onceRunning = true;
             }
-    if (sequenceModulating)
-        sequencerFreePhase += static_cast<double>(sampleCount) * phaseIncrement;
-    if (! onceMode && sequencerFreePhase > 1048576.0)
-        sequencerFreePhase = std::fmod(
-            sequencerFreePhase,
-            static_cast<double>(crusher::sequencer::stepCount * 8));
+        }
+        if (clockEnabled && direction == crusher::sequencer::Direction::played)
+        {
+            for (const auto metadata : midi)
+            {
+                const auto message = metadata.getMessage();
+                if (message.isNoteOn())
+                {
+                    if (clock.heldNotes == 0)
+                        phraseTriggered = true;
+                    ++clock.heldNotes;
+                }
+                else if (message.isNoteOff())
+                    clock.heldNotes = juce::jmax(0, clock.heldNotes - 1);
+                else if (message.isAllNotesOff() || message.isAllSoundOff())
+                    clock.heldNotes = 0;
+            }
+        }
+        else
+            clock.heldNotes = 0;
 
-    const int firstStep = juce::jlimit(
-        1, crusher::sequencer::stepCount - 1,
-        static_cast<int>(std::lround(modulatedPrevious(
-            crusher::sequencer::sequencerStartTargetChoice,
-            raw.sequencerStart)))) - 1;
-    const int lastStep = juce::jlimit(
-        firstStep + 2, crusher::sequencer::stepCount,
-        static_cast<int>(std::lround(modulatedPrevious(
-            crusher::sequencer::sequencerEndTargetChoice,
-            raw.sequencerEnd)))) - 1;
-    const float attack = juce::jlimit(0.0f, 1.0f, modulatedPrevious(
-        crusher::sequencer::sequencerAttackTargetChoice, raw.sequencerAttack));
-    const float release = juce::jlimit(0.0f, 1.0f, modulatedPrevious(
-        crusher::sequencer::sequencerReleaseTargetChoice,
-        raw.sequencerRelease));
-    const int onceLength = lastStep - firstStep + 1;
-    const bool onceBlockRunning = onceMode && sequencerOnceRunning;
-    const bool sequenceActive = sequenceEnabled && (! onceMode ||
-        (onceBlockRunning && crusher::sequencer::oncePhaseActive(sequencePhase, onceLength)));
-    if (onceBlockRunning && sequencerFreePhase >= onceLength)
-        sequencerOnceRunning = false;
-    int activeStep = -1;
-    float canonical = onceMode ? 0.5f : 1.0f;
-    if (sequenceActive)
-        canonical = crusher::sequencer::evaluate(
-            steps, sequencePhase, firstStep, lastStep, direction,
-            attack, release, &activeStep);
-    previousSequencerCanonical = canonical;
-    activeSequencerStep.store(activeStep, std::memory_order_relaxed);
+        std::array<float, crusher::sequencer::stepCount> steps {};
+        const bool bipolar = sequenceEnabled && load(bankRaw.sequencerBipolar) >= 0.5f;
+        const bool unipolarNegative = sequenceEnabled && ! bipolar
+            && load(bankRaw.sequencerUnipolarNegative) >= 0.5f;
+        const bool sequenceModulating = sequenceEnabled && (! onceMode || clock.onceRunning);
+        const auto modulatedPrevious = [this, bank, sequenceModulating, &priorFrames](int target, const std::atomic<float>* parameter)
+        {
+            const float base = load(parameter);
+            const int choice = crusher::sequencer::bankControlChoice(target, bank);
+            const float value = sequenceModulating ? applySequencerFrames(choice, base, priorFrames) : base;
+            return envelopeModulatedValue(choice, value);
+        };
+        if (sequenceEnabled)
+        {
+            float sequenceMinimum = 1.0f;
+            float sequenceMaximum = 0.0f;
+            for (int step = 0; step < crusher::sequencer::stepCount; ++step)
+            {
+                const auto index = static_cast<size_t>(step);
+                steps[index] = juce::jlimit(
+                    0.0f, 1.0f, load(bankRaw.sequencerSteps[index]));
+                sequenceMinimum = juce::jmin(sequenceMinimum, steps[index]);
+                sequenceMaximum = juce::jmax(sequenceMaximum, steps[index]);
+            }
+            const float peak = juce::jlimit(-1.0f, 1.0f, modulatedPrevious(
+                crusher::sequencer::sequencerDepthTargetChoice, bankRaw.sequencerPeak));
+            const float move = juce::jlimit(-1.0f, 1.0f, modulatedPrevious(
+                crusher::sequencer::sequencerOffsetTargetChoice, bankRaw.sequencerMove));
+            if (std::abs(peak) > 0.000001f || std::abs(move) > 0.000001f)
+                for (auto& value : steps)
+                    value = crusher::sequencer::applyDepthOffset(
+                        value, sequenceMinimum, sequenceMaximum,
+                        peak, move, bipolar);
+        }
 
-    const auto sequenced = [this, sequenceActive, canonical, bipolar,
-                            unipolarNegative](
-        int target, const std::atomic<float>* parameter)
+        const int rate = juce::jlimit(
+            0, crusher::sequencer::rateChoiceCount - 1,
+            static_cast<int>(std::lround(load(bankRaw.sequencerRate))));
+        const double beatsPerStep = crusher::sequencer::beatsForRate(rate);
+        const double phaseIncrement = bpm / (
+            60.0 * beatsPerStep * currentSampleRate);
+        if (phraseTriggered)
+            clock.freePhase = onceMode ? -static_cast<double>(onceTriggerOffset) * phaseIncrement : 0.0;
+        double clockPhaseAtBlockStart = clock.freePhase;
+        double sequencePhase = clock.freePhase
+            + 0.5 * static_cast<double>(sampleCount) * phaseIncrement;
+        if (clockEnabled && hostSync
+            && direction != crusher::sequencer::Direction::played && ! onceMode
+            && hostPosition.hasValue())
+            if (const auto ppq = hostPosition->getPpqPosition())
+                if (std::isfinite(*ppq))
+                {
+                    sequencePhase = *ppq / beatsPerStep;
+                    clockPhaseAtBlockStart = sequencePhase;
+                }
+        if (clockEnabled && (! onceMode || clock.onceRunning))
+            clock.freePhase += static_cast<double>(sampleCount) * phaseIncrement;
+        if (! onceMode && clock.freePhase > 1048576.0)
+            clock.freePhase = std::fmod(
+                clock.freePhase,
+                static_cast<double>(crusher::sequencer::stepCount * 8));
+
+        const int firstStep = juce::jlimit(
+            1, crusher::sequencer::stepCount - 1,
+            static_cast<int>(std::lround(modulatedPrevious(
+                crusher::sequencer::sequencerStartTargetChoice,
+                bankRaw.sequencerStart)))) - 1;
+        const int lastStep = juce::jlimit(
+            firstStep + 2, crusher::sequencer::stepCount,
+            static_cast<int>(std::lround(modulatedPrevious(
+                crusher::sequencer::sequencerEndTargetChoice,
+                bankRaw.sequencerEnd)))) - 1;
+        const float attack = juce::jlimit(0.0f, 1.0f, modulatedPrevious(
+            crusher::sequencer::sequencerAttackTargetChoice, bankRaw.sequencerAttack));
+        const float release = juce::jlimit(0.0f, 1.0f, modulatedPrevious(
+            crusher::sequencer::sequencerReleaseTargetChoice,
+            bankRaw.sequencerRelease));
+        const int onceLength = lastStep - firstStep + 1;
+        const bool onceBlockRunning = onceMode && clock.onceRunning;
+        const bool sequenceActive = sequenceEnabled && (! onceMode ||
+            (onceBlockRunning && crusher::sequencer::oncePhaseActive(sequencePhase, onceLength)));
+        if (onceBlockRunning && clock.freePhase >= onceLength)
+            clock.onceRunning = false;
+        float canonical = onceMode ? 0.5f : 1.0f;
+        if (sequenceActive)
+            canonical = crusher::sequencer::evaluate(steps, sequencePhase, firstStep, lastStep, direction, attack, release);
+        auto& frame = frames[static_cast<size_t>(bank)];
+        if (sequenceActive)
+            for (size_t slot = 0; slot < bankRaw.sequencerTargets.size(); ++slot)
+            {
+                if (load(bankRaw.sequencerTargetEnabled[slot]) < 0.5f) continue;
+                const int choice = targetLayout.choices[static_cast<size_t>(bank)][slot];
+                if (!TargetLayout::validChoice(choice)) continue;
+                if (!(owners[static_cast<size_t>(choice)] == dca::targetOwnership::Location { bank, static_cast<int>(slot) })) continue;
+                auto& destination = frame[static_cast<size_t>(choice)];
+                if (destination.assigned) continue;
+                float value = canonical;
+                const float phase = load(bankRaw.sequencerTargetPhase[slot]);
+                if (phase > 0.0f && phase < 1.0f)
+                    value = crusher::sequencer::evaluate(steps, crusher::sequencer::phaseWithTargetOffset(sequencePhase, onceLength, direction, phase), firstStep, lastStep, direction, attack, release);
+                destination = { value, load(bankRaw.sequencerTargetDepth[slot]), true, bipolar, unipolarNegative };
+            }
+        // Display every bank at the final sample, like Gate, independently of
+        // the block-rate modulation evaluation. Each bank retains its own clock.
+        const double displayPhase = clockPhaseAtBlockStart
+            + static_cast<double>(sampleCount - 1) * phaseIncrement;
+        displaySteps[static_cast<size_t>(bank)] = sequenceEnabled && (! onceMode || (onceBlockRunning
+            && crusher::sequencer::oncePhaseActive(displayPhase, onceLength)))
+            ? firstStep + crusher::sequencer::positionForPhase(displayPhase, onceLength, direction).current
+            : -1;
+        if (bank == 0)
+            gateClock = { gateEnabled, onceMode, onceBlockRunning, clockPhaseAtBlockStart, phaseIncrement, onceLength, firstStep, lastStep, direction };
+    }
+    previousFrames = frames;
+    for (size_t target = 1; target <= sequencerAnimatedNormalised.size(); ++target)
     {
-        const float base = load(parameter);
-        const float sequencedBase = sequenceActive
-            ? sequencerModulatedValue(target, base, canonical,
-                bipolar, unipolarNegative)
-            : base;
-        return envelopeModulatedValue(target, sequencedBase);
-    };
+        bool assigned = false;
+        for (const auto& frame : frames) assigned = assigned || frame[target].assigned;
+        if (!assigned) sequencerAnimatedNormalised[target - 1].store(-1.0f, std::memory_order_relaxed);
+    }
+    const auto sequenced = [this, &frames](int target, const std::atomic<float>* parameter)
+    { return envelopeModulatedValue(target, applySequencerFrames(target, load(parameter), frames)); };
     distortionEnabledValue.setTargetValue(
         load(raw.distortionEnabled) >= 0.5f ? 1.0f : 0.0f);
     driveValue.setTargetValue(juce::jlimit(
@@ -2868,20 +3005,25 @@ void CrusherAudioProcessor::processBlock(
 
     std::array<crusher::sequencer::GateStepMode,
                crusher::sequencer::stepCount> gateSteps {};
-    for (int step = 0; step < crusher::sequencer::stepCount; ++step)
-        gateSteps[static_cast<size_t>(step)] =
-            crusher::sequencer::gateStepModeFromChoice(
-                load(raw.sequencerGateSteps[static_cast<size_t>(step)]));
+    if (gateEnabled)
+        for (int step = 0; step < crusher::sequencer::stepCount; ++step)
+            gateSteps[static_cast<size_t>(step)] =
+                crusher::sequencer::gateStepModeFromChoice(
+                    load(raw.sequencerGateSteps[static_cast<size_t>(step)]));
     const float shortLength = juce::jlimit(0.10f, 0.60f, sequenced(
         crusher::sequencer::sequencerGateShortTargetChoice,
         raw.sequencerGateShortLength));
     const float longLength = juce::jlimit(0.65f, 0.95f, sequenced(
         crusher::sequencer::sequencerGateLongTargetChoice,
         raw.sequencerGateLongLength));
-    const int gateMode = juce::jlimit(
-        0, 3, juce::roundToInt(load(raw.sequencerGateMode)));
-    const float gateSmoothing = 1.0f - std::exp(
-        -1.0f / static_cast<float>(0.002 * currentSampleRate));
+    const bool gateProcessing = gateEnabled || !sequencerGateEnvelopes.open();
+    const double gateAttack = gateProcessing ? crusher::sequencer::gateSmoothingCoefficient(
+        juce::jlimit(1.0f, 100.0f, sequenced(crusher::sequencer::sequencerGateAttackTargetChoice,
+            raw.sequencerGateAttack)), currentSampleRate) : 0.0f;
+    const double gateRelease = gateProcessing ? crusher::sequencer::gateSmoothingCoefficient(
+        juce::jlimit(1.0f, 100.0f, sequenced(crusher::sequencer::sequencerGateReleaseTargetChoice,
+            raw.sequencerGateRelease)), currentSampleRate) : 0.0f;
+    int gateActiveStep = -1;
 
     auto* left = buffer.getWritePointer(0);
     auto* right = activeChannels > 1 ? buffer.getWritePointer(1) : nullptr;
@@ -2891,7 +3033,7 @@ void CrusherAudioProcessor::processBlock(
     constexpr int chunkCapacity = 64;
     std::array<float, chunkCapacity> wetLeft {}, wetRight {};
     std::array<float, chunkCapacity> dryLeft {}, dryRight {};
-    std::array<float, chunkCapacity> gateGains {};
+    std::array<std::array<float, 3>, chunkCapacity> gateGains {};
     for (int start = 0; start < sampleCount; start += chunkCapacity)
     {
         const int count = juce::jmin(chunkCapacity, sampleCount - start);
@@ -2925,29 +3067,32 @@ void CrusherAudioProcessor::processBlock(
             dryLeft[static_cast<size_t>(i)] = dryL;
             dryRight[static_cast<size_t>(i)] = dryR;
             float gateTarget = 1.0f;
-            if (sequenceEnabled && gateMode != 3 && (! onceMode || (onceBlockRunning
-                && crusher::sequencer::oncePhaseActive(gatePhaseAtBlockStart
-                    + static_cast<double>(sample) * phaseIncrement, onceLength))))
+            if (gateEnabled)
             {
-                const auto position = crusher::sequencer::positionForPhase(
-                    gatePhaseAtBlockStart
-                        + static_cast<double>(sample) * phaseIncrement,
-                    lastStep - firstStep + 1, direction);
-                gateTarget = crusher::sequencer::gateStepTarget(
-                    gateSteps[static_cast<size_t>(firstStep + position.current)],
-                    position.fraction, shortLength, longLength);
+                gateActiveStep = -1;
+                if (gateClock.enabled && (! gateClock.once || (gateClock.running
+                    && crusher::sequencer::oncePhaseActive(gateClock.phase
+                        + static_cast<double>(sample) * gateClock.increment, gateClock.length))))
+                {
+                    const auto position = crusher::sequencer::positionForPhase(
+                        gateClock.phase
+                            + static_cast<double>(sample) * gateClock.increment,
+                        gateClock.last - gateClock.first + 1, gateClock.direction);
+                    gateActiveStep = gateClock.first + position.current;
+                    gateTarget = crusher::sequencer::gateStepTarget(
+                        gateSteps[static_cast<size_t>(gateActiveStep)],
+                        position.fraction, shortLength, longLength);
+                }
             }
-            sequencerGateGain += gateSmoothing
-                * (gateTarget - sequencerGateGain);
-            sequencerGateGain = juce::jlimit(
-                0.0f, 1.0f, sequencerGateGain);
-            gateGains[static_cast<size_t>(i)] = sequencerGateGain;
+            const auto routeGains = gateProcessing
+                ? sequencerGateEnvelopes.advance(gateMode, gateTarget, gateAttack, gateRelease)
+                : std::array<float, 3> { 1.0f, 1.0f, 1.0f };
+
+            gateGains[static_cast<size_t>(i)] = routeGains;
             const float safeL = std::isfinite(dryL) ? dryL : 0.0f;
             const float safeR = std::isfinite(dryR) ? dryR : 0.0f;
-            float inputL = gateMode == 0
-                ? safeL * sequencerGateGain : safeL;
-            float inputR = gateMode == 0
-                ? safeR * sequencerGateGain : safeR;
+            float inputL = safeL * routeGains[0];
+            float inputR = safeR * routeGains[0];
             const float eqBlend = graphicEQEnabledValue.getNextValue();
             eqBlends[static_cast<size_t>(i)] = eqBlend;
             if (eqBlend > 0.0f && eqMode != crusher::eq::post)
@@ -3340,20 +3485,17 @@ void CrusherAudioProcessor::processBlock(
             const int sample = start + i;
             const float dryL = dryLeft[static_cast<size_t>(i)];
             const float dryR = dryRight[static_cast<size_t>(i)];
-            const float gate = gateGains[static_cast<size_t>(i)];
+            const auto& gate = gateGains[static_cast<size_t>(i)];
             const float wetL = wetLeft[static_cast<size_t>(i)]
-                * (gateMode == 1 ? gate : 1.0f);
+                * gate[1];
             const float wetR = wetRight[static_cast<size_t>(i)]
-                * (gateMode == 1 ? gate : 1.0f);
+                * gate[1];
             const float mix = mixValue.getNextValue();
             const float gain = outputGainValue.getNextValue();
             float processedL = gain * (dryL * (1.0f - mix) + wetL * mix);
             float processedR = gain * (dryR * (1.0f - mix) + wetR * mix);
-            if (gateMode == 2)
-            {
-                processedL *= gate;
-                processedR *= gate;
-            }
+            processedL *= gate[2];
+            processedR *= gate[2];
             // The original Hump master clamps the processed output to
             // +/-0.9999. This also catches compressor detector overshoots
             // before they reach the host. The bypassed dry path stays dry.
@@ -3367,6 +3509,11 @@ void CrusherAudioProcessor::processBlock(
                     processedR + (dryR - processedR) * bypass, 64.0f);
         }
     }
+    // Publish one coherent display snapshot after the final audio sample.
+    std::uint32_t displaySnapshot = static_cast<std::uint32_t>(gateActiveStep + 1) << 18;
+    for (int bank = 0; bank < bankCount; ++bank)
+        displaySnapshot |= static_cast<std::uint32_t>(displaySteps[static_cast<size_t>(bank)] + 1) << (6 * bank);
+    sequencerDisplaySteps.store(displaySnapshot, std::memory_order_relaxed);
     if (! distortionTypeCrossfade.isSmoothing())
         previousDistortionType = currentDistortionType;
 }
@@ -3375,10 +3522,8 @@ void CrusherAudioProcessor::getStateInformation(juce::MemoryBlock& destination)
 {
     const juce::ScopedLock lock(midiStateLock);
     auto state = parameters.copyState();
-    state.setProperty("editorZoomPercent", getEditorZoomPercent(), nullptr);
-    (void)isSequencerColourLocked();
-    state.setProperty("colourLockSuppressed", colourLockSuppressed.load(), nullptr);
     state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
+    state.setProperty("editorZoomPercent", getEditorZoomPercent(), nullptr);
     writeMidiMappingsToState(state);
     if (const auto xml = state.createXml())
         copyXmlToBinary(*xml, destination);
@@ -3390,20 +3535,20 @@ void CrusherAudioProcessor::setStateInformation(const void* data, int size)
     if (xml == nullptr || ! xml->hasTagName("CrusherParameters"))
         return;
     auto state = juce::ValueTree::fromXml(*xml);
-    if (static_cast<int>(state.getProperty("schemaVersion", 0))
-        != stateSchemaVersion)
+    if (completeCompatibleState(state, true).failed())
         return;
+    if (!validateSequencerTargetState(state)) return;
     const juce::ScopedLock lock(midiStateLock);
     restoreMidiMappingsFromState(state);
-    if (state.hasProperty("editorZoomPercent"))
-        setEditorZoomPercent(static_cast<int>(state.getProperty("editorZoomPercent")));
+    setEditorZoomPercent(static_cast<int>(state.getProperty("editorZoomPercent", getEditorZoomPercent())));
     state.removeProperty("editorZoomPercent", nullptr);
-    const bool suppressColourLock = static_cast<bool>(state.getProperty("colourLockSuppressed", false));
-    state.removeProperty("colourLockSuppressed", nullptr);
     setSavedParameterState(state);
     parameters.replaceState(state);
-    colourLockSuppressed.store(suppressColourLock);
-    resetSequenceSelection.store(true);
+    for (int bank = 0; bank < crusher::sequencer::bankCount; ++bank)
+    {
+        selectedWaveforms[static_cast<size_t>(bank)] = juce::jlimit(-1, 13, static_cast<int>(state.getProperty("waveform" + juce::String(bank + 1), 4)));
+        selectedUserSequences[static_cast<size_t>(bank)] = juce::File();
+    }
     pendingProcessingReset.store(true, std::memory_order_release);
 }
 
