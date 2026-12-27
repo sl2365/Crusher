@@ -15,7 +15,7 @@
 
 # Introduction
 
-**Crusher** is a Windows x64 VST3 distortion plugin by Dead Channel Audio. It combines 24 selectable distortion algorithms, a seven-band graphical EQ, a switchable LP/BP/HP filter, the Hump compressor, three independent 32-step sequencers, a shared Gate and a global envelope follower. The original HumpCrusher MECH/TUBE signal path is selectable as **Hump**, with optional neutral-by-default enhancements.
+**Crusher** is a Windows x64 VST3 distortion plugin by Dead Channel Audio. It combines 25 selectable distortion algorithms, a seven-band graphical EQ, a switchable LP/BP/HP filter, the Hump compressor, three independent 32-step sequencers, a shared Gate and a global envelope follower. The original upstream MECH/TUBE signal path is selectable as **Hump**, with optional neutral-by-default enhancements.
 
 Credits: Many thanks to Artvera for the logo and background graphics.
 
@@ -62,15 +62,15 @@ The interface panels run from left to right: **DISTORTION → OUTPUT/MODE → EQ
 - **EQ / ENV:** Click the button text to switch views, or its amber LED to enable/bypass the processor. Both LEDs remain visible and independent.
 
   EQ offers seven bands and PRE, EMPH (emphasis with complementary post-EQ) and POST modes. Drag points for frequency/gain, scroll for Q, right-click for filter shape, or use RESET to neutralise all bands.
-- **DISTORTION:** Select one of 24 types from the alphabetical menu. Its amber LED bypasses the selected distortion; knobs change contextually. Hump uses MECH and TUBE instead of DRIVE; Amp includes a CAB dropdown.
+- **DISTORTION:** Select one of 25 types from the alphabetical menu. Its amber LED bypasses the selected distortion; knobs change contextually. Hump uses MECH and TUBE instead of DRIVE; Amp includes a CAB dropdown.
 - **OUTPUT:** Shared **±12 dB distortion-wet level**, neutral at **0 dB**. It is *not* the final master OUT. It is processed after the Hump filter/TUBE stages (where used) and before the EQ's post stage and compressor. The knob can be dragged to a sequencer target.
 - **STEREO/MONO:** Defaults to STEREO, preserving independent channels. MONO averages the input after pre-EQ and before distortion, which can change nonlinear response. Amp retains its previous mono behaviour. Models such as Comb can still produce stereo differences.
-- **FILTER:** Shared resonant filtering after distortion, with CUT and RES, an amber power LED, and three miniature filter-response buttons between the knobs: **LP**, **BP**, **HP**. The highlighted icon is the selected filter mode. LP runs the original Hump low-pass and fat-limiter unchanged; BP and HP use newly modelled resonant biquads. The shape is host-automatable and saved. The selected mode applies to all 24 distortion models.
+- **FILTER:** Shared resonant filtering after distortion, with CUT and RES, an amber power LED, and three miniature filter-response buttons between the knobs: **LP**, **BP**, **HP**. The highlighted icon is the selected filter mode. LP runs the original Hump low-pass and fat-limiter unchanged; BP and HP use newly modelled resonant biquads. The shape is host-automatable and saved. The selected mode applies to all 25 distortion models.
 - **ENV:** The amber LED enables the stereo-linked input envelope follower. SENS (-24 to 24 dB) adjusts sensitivity, ATTACK (1–200 ms) and RELEASE (20–1500 ms) shape response, and DEPTH (-100 to 100%) scales or inverts modulation. The meter shows input level; the panel also shows the assignment count. The detector runs only when enabled with an assigned target.
 - **ENV targets:** Right-click a knob or caption for **Set Env Target**, **Remove Env Target** or **Clear All Env Targets**. EQ points offer separate Gain and Freq assignments.
 
   Eight independent ENV targets are available without consuming sequencer slots. Positive DEPTH moves parameters towards their maximum; negative DEPTH towards their minimum. ENV combines with sequencer modulation without changing saved values.
-- **COMP:** Original HumpCrusher compressor with COMP and PHAT, plus an amber power LED. PHAT is highlighted in yellow when enabled.
+- **COMP:** Original Hump compressor with COMP and PHAT, plus an amber power LED. PHAT is highlighted in yellow when enabled.
 - **MIX / OUT:** The pre-existing final dry/wet MIX and master OUT remain unchanged. Output trim in the new shared panel changes only the wet effect path; final OUT changes the mixed signal.
 
 ### Distortion types
@@ -87,12 +87,13 @@ Choose a model from the distortion menu. Only the selected engine runs, apart fr
 | Comb | DRIVE, TIME, FEEDBACK, DAMP, SPREAD, TONE |
 | Crackle | DRIVE, DENSITY, BURST, DECAY, GRIT, TONE |
 | Diode Clip | DRIVE, DIODE, ENV / IN HP, OUT HP, OUT LP |
-| Lo-Fi | DRIVE, RATE, BITS / CLIP, RECTIFY, NOISE |
 | Fresh | DRIVE, FREQ, EXCITE, AIR, SAT, TONE |
 | Fuzz | DRIVE, GATE, BIAS, CLIP, BODY, TONE |
 | Hard Clip | DRIVE, THRESH, BIAS, KNEE, FOLD, TONE |
 | Hump | MECH, TUBE, BODY, BIAS, FOLD, TONE |
 | Lightning | DRIVE, SPARK, REACT, CLIP, EDGE, TONE |
+| Lo-Fi | DRIVE, RATE, BITS / CLIP, RECTIFY, NOISE |
+| Noise | DRIVE, ATT, REL / DYN, TONE, WIDTH |
 | Pixelated | DRIVE, RATE, BITS, DITHER, JITTER, TONE |
 | Razor | DRIVE, EDGE, FREQ, RING, BITE, TONE |
 | Rectify | DRIVE, WAVE, BIAS, CURVE, FOLD, TONE |
@@ -108,7 +109,20 @@ Choose a model from the distortion menu. Only the selected engine runs, apart fr
 
 **Cascade:** Multi-stage saturation for drums, vocals and mixes. STAGES blends 1–16 stages; VARIATION morphs shaping curves; EMPH applies pre-distortion tilt; BIAS adds asymmetry (50% neutral); PUNCH restores attacks. DRIVE controls intensity/blend.
 
-Start with DRIVE 35–60%, STAGES 35–55%, VARIATION 35–65% and PUNCH 65–85% for drums. Higher stage counts cost more CPU; extreme drive can alias. This is an original model, not a PowerShaper recreation.
+Start with DRIVE 35–60%, STAGES 35–55%, VARIATION 35–65% and PUNCH 65–85% for drums. Higher stage counts cost more CPU; extreme drive can alias.
+
+**Noise:** Adds a dynamic noise layer derived from eight frequency bands of the input rather than adding constant hiss. Rhythmic transients excite short noise bursts; sustained sounds acquire a controllable textured background. The clean input remains present, DRIVE 0% is transparent and the generated noise fades to silence when the source stops.
+
+| Control | Function |
+|---|---|
+| DRIVE | Level of the generated noise layer, 0–100%. |
+| ATT | Attack, 0.2–100 ms. Short settings respond quickly to transients; long settings soften the entry. |
+| REL | Release, 5–800 ms. Short settings produce tight rhythmic bursts; long settings produce sustained textures. |
+| DYN | Compress or expand the noise envelope, -100% to 100%; 0% is neutral. |
+| TONE | Dark-to-bright spectral tilt, -100% to 100%; 0% is neutral. |
+| WIDTH | Stereo width of the added noise only, 0% mono to 100% independent stereo noise. |
+
+For rhythmic drums, try DRIVE 35–65%, ATT 0.2–3 ms, REL 10–40 ms and DYN 25–60%. For sustained synths, try DRIVE 20–45%, ATT 10–40 ms, REL 100–300 ms and DYN -20% to -50%. Use shared MIX and OUTPUT to balance the processed result. All six controls support MIDI Learn and automation; the five Noise-specific controls are also individually assignable to SEQ and ENV alongside the shared DRIVE.
 
 **Sampler:** Vintage converter-inspired processing with six morphing families: Warm, Punch, Dark, Groove, Pocket and Arcade. It models input loading, converter aperture, DAC mismatch and reconstruction without random noise or idle static.
 
@@ -116,15 +130,15 @@ RATE sets the clock (4 kHz to the lower of host rate or 48 kHz), BITS blends 4�
 
 **Codec:** CODEC selects PCM (0–19%), mu-law (20–39%), A-law (40–59%), predictive speech-like quantisation (60–79%) or adaptive four-band spectral loss (80–100%).
 
-RATE sets capture rate (host rate down to roughly 800 Hz), BITS sets 2–12 bits, DAMAGE adds frame faults and signal-dependent grain or spectral masking, and TONE adjusts brightness (50% neutral). DRIVE blends wet and dry. Noise fades with the input. This is a creative approximation, not an actual MP3, AAC, GSM or ToneBoosters codec; it adds no latency.
+RATE sets capture rate (host rate down to roughly 800 Hz), BITS sets 2–12 bits, DAMAGE adds frame faults and signal-dependent grain or spectral masking, and TONE adjusts brightness (50% neutral). DRIVE blends wet and dry. Noise fades with the input. These are original creative digital-degradation algorithms; they add no processing latency.
 
 **Lo-Fi:** Independent RATE (host rate down to approximately 180 Hz), BITS (1–16), CLIP, RECTIFY and deterministic NOISE controls. DRIVE blends the complete chain.
 
-Right-click RATE to set **PRE Anti-Alias** or **POST Anti-Alias** to OFF, 25%, 50%, 75% or 100%. PRE filters after CLIP/RECTIFY/NOISE but before rate reduction; POST filters the held/quantised signal. Both settings are saved and automatable. Select their sequencer targets from the slot dropdown or assign ENV targets from the RATE menu. This is an original effect, not an AIR recreation.
+Right-click RATE to set **PRE Anti-Alias** or **POST Anti-Alias** to OFF, 25%, 50%, 75% or 100%. PRE filters after CLIP/RECTIFY/NOISE but before rate reduction; POST filters the held/quantised signal. Both settings are saved and automatable. Select their sequencer targets from the slot dropdown or assign ENV targets from the RATE menu.
 
-Diode Clip is an independently implemented, diode-inspired distortion: IN HP shapes the input before clipping, ENV changes the speed of the transient-following clipping threshold (a subtle effect on sustained sounds), DIODE changes the asymmetric transfer curve, and OUT HP / OUT LP shape the output. These are not AIR Music Technology algorithms or modelled copies. The five Diode Clip controls are automatable and draggable to sequencer targets.
+Diode Clip is an independently implemented, diode-inspired distortion: IN HP shapes the input before clipping, ENV changes the speed of the transient-following clipping threshold (a subtle effect on sustained sounds), DIODE changes the asymmetric transfer curve, and OUT HP / OUT LP shape the output. The five Diode Clip controls are automatable and draggable to sequencer targets.
 
-Each existing model's original sound remains available at its neutral control settings. The independently developed Amp cabinet models use original filter/resonance responses, not AIR proprietary code or impulse responses. Hump's optional BODY/BIAS/TONE are neutral at 50%, FOLD at 0%; the upstream Mech/Tube DSP remains byte-for-byte unchanged.
+Each existing model's original sound remains available at its neutral control settings. The Amp cabinet models use original filter/resonance responses rather than captured impulse responses. Hump's optional BODY/BIAS/TONE are neutral at 50%, FOLD at 0%; the upstream Mech/Tube DSP remains byte-for-byte unchanged.
 
 #### Vocal distortion (vocals, drums and percussion)
 
@@ -139,7 +153,7 @@ Each existing model's original sound remains available at its neutral control se
 
 **Practical settings:** Existing Vocal presets from earlier builds may sound different when BODY, PRESENCE, BITE or SMOOTH are away from centre. On a combined drum/vocal bus, begin with DRIVE around 25–50%, then use BODY for kick/voice weight, PRESENCE for snare/voice clarity, BITE for edge and SMOOTH for harsh cymbals/sibilance. Compare at matched loudness using the existing OUTPUT control.
 
-All five Vocal controls are saved, automatable and available to SEQ and ENV. This is original DSP, not an AIR algorithm. Extreme nonlinear settings can alias; use a suitable sample rate and adjust BITE/SMOOTH by ear.
+All five Vocal controls are saved, automatable and available to SEQ and ENV. Extreme nonlinear settings can alias; use a suitable sample rate and adjust BITE/SMOOTH by ear.
 
 ### Sequencer and Gate
 
@@ -201,13 +215,13 @@ Crusher stores portable data in `Crusher_Data` beside the installed VST3. The fo
 
 #### File compatibility
 
-Crusher accepts schemas 3 and 4 with valid product identity and known choices. Missing parameters use factory defaults; finite values are retained or clamped, obsolete parameters ignored. Missing waveform metadata defaults to Sine without replacing steps.
+Crusher accepts schemas 3 and 4 with valid product identity and known choices. Missing parameters, including older parameter entries with no value attribute, use factory defaults; finite values are retained or clamped, obsolete parameters ignored. Missing waveform metadata defaults to Sine without replacing steps.
 
 Legacy duplicate targets retain the first bank/slot; current-schema conflicts, malformed values and unsupported files are rejected. Loading never modifies files; saving writes the current format.
 
 Zoom and MIDI Learn remain instance-only; themes are separate. Newer DSP, Gate and target ownership may sound different from older builds. Host automation is not migrated.
 
-Existing `.crusherseq` files retain their step values and gates. If gateAttack/gateRelease attributes are absent, current times are retained. Target choice indices 1–149 are retained; bank controls and Gate times use choices 150–163. The ENV catalogue remains separate.
+Existing `.crusherseq` files retain their step values and gates. If gateAttack/gateRelease attributes are absent, current times are retained. Target choice indices 1–163 are retained; Noise controls use choices 164–168. The separate ENV catalogue preserves choices 1–149 and appends the five Noise controls at 150–154.
 
 ### Interface controls
 
@@ -239,11 +253,11 @@ Mapped controls display engineering units (Hz/kHz, ms, Q, bits, multipliers or a
 
 The gear beside the preset browser opens the zoom-scaled Theme Editor. Edit any of its 41 colour swatches with the picker or six-digit RGB hex value. Right-click to copy/paste colours; reset one role or all roles.
 
-**Load** lists XML themes in `Themes` and subfolders. Rename older `.theme` files to `.xml` to list them. **Save** updates the associated file (with confirmation), or opens Save As; **Save As** chooses a new file. **Set as Default** writes `Crusher_Data/Settings/Theme.xml` for new instances, with an AppData fallback for themes only.
+**Load** lists XML themes in `Themes` and subfolders. Rename older `.theme` files to `.xml` to list them. **Save** updates the associated file (with confirmation), or opens Save As; **Save As** chooses a new file. **Set as Default** writes `Crusher_Data/Settings/Theme.xml` as the explicit fallback default, with an AppData fallback for themes only.
 
-Select **Right gradient top / colour bar** for **Hide Bar**. This hides only the bar, not the gradient or target rings. Save and Set as Default retain bar visibility. Older themes default to showing it; missing colour roles use defaults and obsolete centre-gradient roles are ignored. Reset all restores factory colours and shows the bar.
+Select **Right gradient top / colour bar** for **Hide Bar**. This hides only the bar, not the gradient or target rings. Hide Bar, the THEME knob position and all 41 component colours are saved together. Older themes default to showing the bar and 50% THEME; missing colour roles use factory defaults and obsolete centre-gradient roles are ignored. Reset all restores factory colours, 50% THEME and a visible bar.
 
-Themes are independent of presets and DAW state and survive editor closure. Each sequencer has a global theme colour; Gate cells follow Sequencer 1.
+All instances share the complete active theme. Loading or editing a theme updates all open instances and new instances; restarting the host restores the last-used theme from `Crusher_Data/Settings/ActiveTheme.xml` (or the AppData theme settings fallback). Effect presets and DAW projects cannot override it. Named theme files are independent and are only written by an explicit Save or Save As; the active theme snapshot is saved automatically. Each sequencer has a global theme colour; Gate cells follow Sequencer 1.
 
 ## Build
 
@@ -261,7 +275,7 @@ Themes are independent of presets and DAW state and survive editor closure. Each
 ### Technical details
 
 - Project/output: `Crusher`, VST3 binary `Crusher.vst3`
-- Version: `1.52.4`; manufacturer `sl23`; plugin code `cru1`; bundle ID `com.sl23.crusher`
+- Version: `1.53.1`; manufacturer `sl23`; plugin code `cru1`; bundle ID `com.sl23.crusher`
 - State root: `CrusherParameters`, schema version **4**
 - Presets: `.crusherpreset`; sequences: `.crusherseq` (`CrusherSequence` state root)
 - Portable data: **`Crusher_Data`** beside the installed VST3 when needed; the build does not create this directory.
@@ -277,6 +291,8 @@ Themes are independent of presets and DAW state and survive editor closure. Each
 5. Test all three banks, exclusive targets, Phase, host/free sync and ONCE. With SEQ off, test all Gate routes at 1, 2 and 100 ms and switch routes during playback.
 6. Test model-specific targets and all 14 EQ targets. Assign EQ gain and frequency separately; enable EQ and confirm audible modulation and graph animation.
 7. Check zoom at 75%, 100%, 150% and 200%, LEDs, dimming and preset browsing. Compare clean stereo audio with the earlier version using STEREO, OUTPUT 0 dB and otherwise identical settings.
+
+8. Select Noise and test a kick, hi-hat and sustained synth. Confirm fast ATT/REL produces rhythmic noise bursts, long REL produces a fading texture, WIDTH changes only the noise, and DRIVE 0% returns the unmodified input at the Noise stage. Verify all five model-specific controls save, restore and modulate normally.
 
 **Development status:** Source checks and standalone DSP compilation do not replace full Windows JUCE/VST3 compilation, DAW listening and actual CPU benchmarking. Send `Results.log` if the build fails.
 
@@ -299,4 +315,4 @@ Crusher is a free, open-source Windows VST3 plugin from **Dead Channel Audio** (
 4. Verify any other incorporated code or graphics can be redistributed on these terms, including JUCE and the logo. Review whether the plugin GUI needs an accessible **legal notices/source** entry under AGPLv3 section 5(d) before release; the present documentation update does not add a GUI control.
 5. Keep release notes and change history in [`Changelog.md`](Changelog.md), not in this README. The README is for installation, operation, build instructions, attribution and licensing information.
 
-Crusher is an independent plugin and is **not affiliated with or endorsed by** Camel Audio, Apple or the HumpCrusher project.
+Crusher is an independent plugin.

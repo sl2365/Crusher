@@ -1,7 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
-#include "ThemePalette.h"
+#include "SharedThemeStore.h"
 #include "CrusherSequencer.h"
 #include "HumpDSP/Distortion.h"
 #include "HumpDSP/Filter.h"
@@ -17,6 +17,7 @@
 #include "CrusherVocal.h"
 #include "CrusherCascade.h"
 #include "CrusherSampler.h"
+#include "CrusherNoise.h"
 #include "CrusherDiodeClip.h"
 #include "CrusherFresh.h"
 #include "CrusherFuzz.h"
@@ -41,10 +42,14 @@
 class CrusherAudioProcessor final : public juce::AudioProcessor, private juce::Timer
 {
 public:
-    // Message-thread component palette, independent of host/preset state.
-    templateTheme::Palette& componentPalette() noexcept { return componentColours; }
-    juce::File& componentThemeFile() noexcept { return associatedThemeFile; }
-    const juce::File& componentThemeSettings() const noexcept { return themeSettings; }
+    // Global message-thread theme, independent of host/preset state.
+    templateTheme::Palette& componentPalette() noexcept { return sharedTheme().palette; }
+    juce::File& componentThemeFile() noexcept { return sharedTheme().association; }
+    const juce::File& componentThemeSettings() const noexcept { return sharedTheme().settings; }
+    void componentThemeChanged() { sharedTheme().changed(); }
+    void flushComponentTheme() { sharedTheme().flush(); }
+    void serviceComponentTheme(bool forcePoll=false) { sharedTheme().service(forcePoll); }
+    std::uint64_t componentThemeRevision() const noexcept { return sharedTheme().revision(); }
     CrusherAudioProcessor();
     ~CrusherAudioProcessor() override;
     using juce::AudioProcessor::processBlockBypassed;
@@ -121,7 +126,7 @@ public:
     void randomiseSequencerTargets(int bank);
     void removeSequencerTarget(int bank, int slot);
     juce::Colour sequencerColour(int bank) const noexcept
-    { return templateTheme::colour(componentColours, templateTheme::sequencerRole(bank)); }
+    { return templateTheme::colour(sharedTheme().palette, templateTheme::sequencerRole(bank)); }
     std::optional<float> getSequencerAnimatedNormalised(
         const juce::String& parameterId) const noexcept;
     bool assignEnvelopeTarget(const juce::String& parameterId);
@@ -134,8 +139,7 @@ public:
     { return envelopeMeter.load(std::memory_order_relaxed); }
 
 private:
-    templateTheme::Palette componentColours = templateTheme::factoryPalette();
-    juce::File associatedThemeFile, themeSettings;
+    static templateTheme::SharedThemeStore& sharedTheme();
     static constexpr int midiCCCount = 120; // Channel-mode CCs 120–127 are reserved.
     std::array<std::atomic<std::uint64_t>, midiCCCount> midiIncoming {};
     // First captured position for a restored mapping, even if several CCs
@@ -174,7 +178,7 @@ private:
     std::array<juce::File, crusher::sequencer::bankCount> selectedUserSequences;
     static constexpr int stateSchemaVersion = 4;
     static constexpr int channelCount = 2;
-    static constexpr int distortionTypeCount = 24;
+    static constexpr int distortionTypeCount = 25;
     static constexpr int envelopeSlotCount = 8;
     static constexpr int humpDistortionType = 17;
 
@@ -231,6 +235,11 @@ private:
         std::atomic<float>* samplerBits = nullptr;
         std::atomic<float>* samplerColour = nullptr;
         std::atomic<float>* samplerPunch = nullptr;
+        std::atomic<float>* noiseAttack = nullptr;
+        std::atomic<float>* noiseRelease = nullptr;
+        std::atomic<float>* noiseDynamics = nullptr;
+        std::atomic<float>* noiseTone = nullptr;
+        std::atomic<float>* noiseWidth = nullptr;
         std::atomic<float>* loFiRate = nullptr;
         std::atomic<float>* loFiBits = nullptr;
         std::atomic<float>* loFiClip = nullptr;
@@ -497,6 +506,12 @@ private:
     LinearSmoother samplerBitsValue;
     LinearSmoother samplerColourValue;
     LinearSmoother samplerPunchValue;
+    crusher::noise::Processor noiseProcessor;
+    LinearSmoother noiseAttackValue;
+    LinearSmoother noiseReleaseValue;
+    LinearSmoother noiseDynamicsValue;
+    LinearSmoother noiseToneValue;
+    LinearSmoother noiseWidthValue;
     crusher::lofi::Processor loFiProcessor;
     LinearSmoother loFiRateValue;
     LinearSmoother loFiBitsValue;

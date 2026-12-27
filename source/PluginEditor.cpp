@@ -134,7 +134,7 @@ juce::Path makeStarPath(juce::Rectangle<float> bounds)
     return path;
 }
 
-constexpr std::array<const char*, 24> distortionSummaries
+constexpr std::array<const char*, 25> distortionSummaries
 {
     "Dense tanh clipping with strong static level compensation",
     "Open arctangent saturation with brighter, gentler harmonics",
@@ -159,9 +159,10 @@ constexpr std::array<const char*, 24> distortionSummaries
     "Companding and predictive/spectral digital codec artifacts with frame damage",
     "Frequency-selective, character-morphing saturation with dynamic harshness control",
     "Multi-stage variable-curve saturation with spectral emphasis and transient preservation",
-    "Vintage converter modelling with variable aperture, DAC ladder mismatch and reconstruction"
+    "Vintage converter modelling with variable aperture, DAC ladder mismatch and reconstruction",
+    "Spectrally shaped noise that follows input dynamics and rhythmic transients"
 };
-constexpr std::array<const char*, 24> distortionDetails
+constexpr std::array<const char*, 25> distortionDetails
 {
     "DIST increases density and compression through a level-compensated soft curve.",
     "DIST moves smoothly from clean into open saturation without darkening the top end.",
@@ -186,7 +187,8 @@ constexpr std::array<const char*, 24> distortionDetails
     "DRIVE sets the wet blend; CODEC chooses PCM, mu-law, A-law, speech or spectral loss.",
     "DRIVE sets the wet blend; CHARACTER, BODY, PRESENCE, BITE and SMOOTH suit voice and drums.",
     "DRIVE intensifies cascaded waveshapers; STAGES, VARIATION, EMPH, BIAS and PUNCH reshape them.",
-    "DRIVE blends vintage conversion; MODEL, RATE, BITS, COLOUR and PUNCH shape the result."
+    "DRIVE blends vintage conversion; MODEL, RATE, BITS, COLOUR and PUNCH shape the result.",
+    "DRIVE adds noise; ATT, REL, DYN, TONE and WIDTH shape the noise layer."
 };
 static_assert(distortionSummaries.size() == distortionDetails.size());
 // A sized std::array silently fills missing initializers with null pointers.
@@ -222,7 +224,6 @@ juce::Colour filterColourForId(int filterIndex, int typeId)
 struct InterfaceSettings
 {
     int scalePercent = 100;
-    double themePercent = 50.0;
     bool sequencerOpen = false;
     bool sequencerAnimate = false;
 };
@@ -256,9 +257,6 @@ InterfaceSettings loadInterfaceSettings()
         const auto value = line.substring(separator + 1).trim();
         if (key.equalsIgnoreCase("ScalePercent"))
             settings.scalePercent = juce::jlimit(75, 300, value.getIntValue());
-        else if (key.equalsIgnoreCase("ThemePercent"))
-            settings.themePercent = juce::jlimit(0.0, 100.0,
-                                                  static_cast<double>(value.getFloatValue()));
         else if (key.equalsIgnoreCase("SequencerOpen"))
             settings.sequencerOpen = value.getIntValue() != 0;
         else if (key.equalsIgnoreCase("SequencerAnimate"))
@@ -4443,6 +4441,7 @@ void CrusherAudioProcessorEditor::setMidiLearnOpen(bool open)
 CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& p)
     : AudioProcessorEditor(&p), processor(p)
 {
+    processor.serviceComponentTheme(true);
     const auto storedSettings = loadInterfaceSettings();
     const auto presetsDirectory = CrusherAudioProcessor::getPresetsDirectory();
     loadFavouritePresets();
@@ -4536,6 +4535,13 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
     samplerBitsDial = addDial("samplerBits", "BITS", "Sampler: continuously blend 4 to 16 bits of converter resolution.");
     samplerColourDial = addDial("samplerColour", "COLOUR", "Sampler: vary analogue loading, converter mismatch and output coloration.");
     samplerPunchDial = addDial("samplerPunch", "PUNCH", "Sampler: restore transient attack through the converter chain.");
+    noiseAttackDial = addDial("noiseAttack", "ATT", "Noise attack: how quickly the noise follows transients (0.2 to 100 ms).");
+    noiseReleaseDial = addDial("noiseRelease", "REL", "Noise release: how slowly the noise fades after the input (5 to 800 ms).");
+    noiseDynamicsDial = addDial("noiseDynamics", "DYN", "Noise dynamics: compress or expand the noise envelope; centre is neutral.");
+    noiseToneDial = addDial("noiseTone", "TONE", "Noise tone: tilt the noise from dark to bright; centre is neutral.");
+    noiseWidthDial = addDial("noiseWidth", "WIDTH", "Noise width: spread only the generated noise from mono to stereo.");
+    noiseDynamicsDial->slider.setCentreDetent(50.0, 0.6);
+    noiseToneDial->slider.setCentreDetent(50.0, 0.6);
     loFiRateDial = addDial("loFiRate", "RATE", "Lo-Fi: capture-rate reduction, from host rate to 180 Hz. Right-click for PRE/POST anti-alias settings.");
     loFiBitsDial = addDial("loFiBits", "BITS", "Lo-Fi: continuous 1-bit through 16-bit quantisation.");
     loFiClipDial = addDial("loFiClip", "CLIP", "Lo-Fi: increase hard-clipping intensity before downsampling.");
@@ -4645,7 +4651,7 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
         false);
     themeDial->label.setJustificationType(juce::Justification::centred);
     themeDial->slider.setRange(0.0, 100.0, 0.1);
-    themeDial->slider.setValue(storedSettings.themePercent,
+    themeDial->slider.setValue(processor.componentPalette().themePercent.value_or(50.0),
                                juce::dontSendNotification);
     themeDial->slider.setDoubleClickReturnValue(true, 50.0);
     themeDial->slider.onInitReset = [this] { themeDial->slider.setValue(50.0, juce::sendNotificationSync); };
@@ -4654,12 +4660,26 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
     themeDial->slider.getProperties().set("afterglowTopBarKnob", true);
     themeDial->slider.onValueChange = [this]
     {
+        auto& theme = processor.componentPalette();
+        const bool pendingExternalRefresh = observedThemeRevision != processor.componentThemeRevision();
+        const auto value = themeDial->slider.getValue();
+        if (theme.themePercent != value)
+        {
+            theme.themePercent = value;
+            processor.componentThemeChanged();
+        }
+        if (pendingExternalRefresh)
+        {
+            refreshComponentTheme();
+            if (componentThemeEditor != nullptr) componentThemeEditor->refresh(true);
+        }
+        else
+            observedThemeRevision = processor.componentThemeRevision();
         information.setText(
             "THEME | Fade between background artwork and the selected colour gradient.",
             juce::dontSendNotification);
         repaint();
-        if (sequencerPanel != nullptr)
-            sequencerPanel->repaint();
+        if (sequencerPanel != nullptr) sequencerPanel->repaint();
     };
 
     browserMixDial = addDial(
@@ -4862,6 +4882,7 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
     distortionTypeBox.addItem("Hump", 18);
     distortionTypeBox.addItem("Lightning", 6);
     distortionTypeBox.addItem("Lo-Fi", 20);
+    distortionTypeBox.addItem("Noise", 25);
     distortionTypeBox.addItem("Pixelated", 11);
     distortionTypeBox.addItem("Razor", 10);
     distortionTypeBox.addItem("Rectify", 4);
@@ -5180,7 +5201,7 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
 
     componentThemeEditor = std::make_unique<templateTheme::ComponentThemeEditor>(*this,
         processor.componentPalette(), processor.componentThemeFile(), processor.componentThemeSettings(),
-        [this] { refreshComponentTheme(); },
+        [this] { processor.componentThemeChanged(); refreshComponentTheme(); },
         [this](const juce::String& message) { information.setText(message, juce::dontSendNotification); },
         [this](bool visible) { componentThemeButton.setToggleState(visible, juce::dontSendNotification); });
     componentThemeButton.setName("Theme Editor");
@@ -5313,6 +5334,7 @@ CrusherAudioProcessorEditor::~CrusherAudioProcessorEditor()
     closingEditor = true;
     stopTimer();
     componentThemeEditor.reset();
+    processor.flushComponentTheme();
     juce::PopupMenu::dismissAllActiveMenus();
     presetFileChooser.reset();
     if (presetOverwriteWindow != nullptr)
@@ -5581,8 +5603,14 @@ juce::Colour CrusherAudioProcessorEditor::filterAccent(int filterIndex) const
 void CrusherAudioProcessorEditor::refreshComponentTheme()
 {
     const auto& palette = processor.componentPalette();
+    observedThemeRevision = processor.componentThemeRevision();
     lookAndFeel.setThemePalette(palette);
     zoomMenuLookAndFeel.setThemePalette(palette);
+    if (themeDial != nullptr)
+    {
+        // Refresh from the complete global theme without writing stale local UI values.
+        themeDial->slider.setValue(palette.themePercent.value_or(50.0), juce::dontSendNotification);
+    }
     for (auto& panel : sequencerPanels) if (panel != nullptr) panel->refreshComponentTheme(palette);
     const auto apply = [&](const auto& self, juce::Component& component) -> void
     {
@@ -5689,7 +5717,7 @@ void CrusherAudioProcessorEditor::updateSectionDimming()
                         bumpyBiasDial, bumpyToneDial, combTimeDial, combFeedbackDial, combDampDial,
                         combSpreadDial, combToneDial, crackleDensityDial, crackleBurstDial, crackleDecayDial,
                         crackleGritDial, crackleToneDial, diodeInputHPDial, diodeEnvelopeDial,
-                        diodeShapeDial, diodeOutputHPDial, diodeOutputLPDial, codecModeDial, codecRateDial, codecBitsDial, codecDamageDial, codecToneDial, vocalCharacterDial, vocalBodyDial, vocalPresenceDial, vocalBiteDial, vocalSmoothDial, cascadeStagesDial, cascadeVariationDial, cascadeEmphasisDial, cascadeBiasDial, cascadePunchDial, samplerModelDial, samplerRateDial, samplerBitsDial, samplerColourDial, samplerPunchDial, loFiRateDial, loFiBitsDial, loFiClipDial, loFiRectifyDial, loFiNoiseDial, lightningSparkDial, lightningReactDial, lightningClipDial,
+                        diodeShapeDial, diodeOutputHPDial, diodeOutputLPDial, codecModeDial, codecRateDial, codecBitsDial, codecDamageDial, codecToneDial, vocalCharacterDial, vocalBodyDial, vocalPresenceDial, vocalBiteDial, vocalSmoothDial, cascadeStagesDial, cascadeVariationDial, cascadeEmphasisDial, cascadeBiasDial, cascadePunchDial, samplerModelDial, samplerRateDial, samplerBitsDial, samplerColourDial, samplerPunchDial, noiseAttackDial, noiseReleaseDial, noiseDynamicsDial, noiseToneDial, noiseWidthDial, loFiRateDial, loFiBitsDial, loFiClipDial, loFiRectifyDial, loFiNoiseDial, lightningSparkDial, lightningReactDial, lightningClipDial,
                         lightningEdgeDial, lightningToneDial, pixelatedRateDial, pixelatedBitsDial, pixelatedDitherDial,
                         pixelatedJitterDial, pixelatedToneDial, rectifyWaveDial, rectifyBiasDial, rectifyCurveDial,
                         rectifyFoldDial, rectifyToneDial, softClipThresholdDial, softClipKneeDial, softClipBiasDial,
@@ -5876,6 +5904,7 @@ void CrusherAudioProcessorEditor::updateDistortionControls()
     const bool vocalSelected = selected == 21;
     const bool cascadeSelected = selected == 22;
     const bool samplerSelected = selected == 23;
+    const bool noiseSelected = selected == 24;
     const bool loFiSelected = selected == 19;
     const bool lightningSelected = selected == 5;
     const bool pixelatedSelected = selected == 10;
@@ -5894,12 +5923,14 @@ void CrusherAudioProcessorEditor::updateDistortionControls()
     {
         driveDial->label.setVisible(visible && ! humpSelected);
         driveDial->slider.setVisible(visible && ! humpSelected);
-        const bool driveCaption = samplerSelected || cascadeSelected || vocalSelected || codecSelected || loFiSelected || diodeSelected || ampSelected || asymSelected || bumpySelected
+        const bool driveCaption = noiseSelected || samplerSelected || cascadeSelected || vocalSelected || codecSelected || loFiSelected || diodeSelected || ampSelected || asymSelected || bumpySelected
                                   || combSelected || crackleSelected || freshSelected
                                   || fuzzSelected || hardClipSelected || lightningSelected || pixelatedSelected || razorSelected || rectifySelected || samuraiSelected || saturationSelected || softClipSelected || stressedSelected || tubeSelected;
         driveDial->label.setText(driveCaption ? "DRIVE" : "DIST",
                                   juce::dontSendNotification);
-        driveDial->help = samplerSelected
+        driveDial->help = noiseSelected
+            ? "Noise drive: add a signal-following noise layer without reducing the original signal."
+            : samplerSelected
             ? "Sampler drive: blend clean audio into the vintage converter chain."
             : cascadeSelected
             ? "Cascade drive: blend from clean to increasingly dense multi-stage saturation."
@@ -5946,7 +5977,7 @@ void CrusherAudioProcessorEditor::updateDistortionControls()
                                     : samuraiSelected
                                         ? "Samurai drive: raises blade saturation, gating and metallic harmonics."
                                         : "Model-specific DIST amount for the selected distortion type.";
-        const auto sharedHelp = juce::String((samplerSelected || cascadeSelected || vocalSelected || codecSelected || loFiSelected || diodeSelected || ampSelected || asymSelected || bumpySelected || combSelected || crackleSelected || freshSelected || fuzzSelected || hardClipSelected || lightningSelected || pixelatedSelected || razorSelected || rectifySelected || samuraiSelected || saturationSelected || softClipSelected || stressedSelected || tubeSelected) ? "DRIVE" : "DIST")
+        const auto sharedHelp = juce::String((noiseSelected || samplerSelected || cascadeSelected || vocalSelected || codecSelected || loFiSelected || diodeSelected || ampSelected || asymSelected || bumpySelected || combSelected || crackleSelected || freshSelected || fuzzSelected || hardClipSelected || lightningSelected || pixelatedSelected || razorSelected || rectifySelected || samuraiSelected || saturationSelected || softClipSelected || stressedSelected || tubeSelected) ? "DRIVE" : "DIST")
                               + " | " + driveDial->help;
         driveDial->label.setTooltip(sharedHelp);
         driveDial->slider.setTooltip(sharedHelp);
@@ -6005,6 +6036,13 @@ void CrusherAudioProcessorEditor::updateDistortionControls()
         {
             dial->label.setVisible(visible && samplerSelected);
             dial->slider.setVisible(visible && samplerSelected);
+        }
+    for (auto* dial : { noiseAttackDial, noiseReleaseDial, noiseDynamicsDial,
+                        noiseToneDial, noiseWidthDial })
+        if (dial != nullptr)
+        {
+            dial->label.setVisible(visible && noiseSelected);
+            dial->slider.setVisible(visible && noiseSelected);
         }
     for (auto* dial : { vocalCharacterDial, vocalBodyDial, vocalPresenceDial,
                         vocalBiteDial, vocalSmoothDial })
@@ -7354,6 +7392,7 @@ void CrusherAudioProcessorEditor::resized()
     const bool vocalSelected = distortionTypeBox.getSelectedId() == 22;
     const bool cascadeSelected = distortionTypeBox.getSelectedId() == 23;
     const bool samplerSelected = distortionTypeBox.getSelectedId() == 24;
+    const bool noiseSelected = distortionTypeBox.getSelectedId() == 25;
     const bool loFiSelected = distortionTypeBox.getSelectedId() == 20;
     const bool lightningSelected = distortionTypeBox.getSelectedId() == 6;
     const bool pixelatedSelected = distortionTypeBox.getSelectedId() == 11;
@@ -7371,7 +7410,7 @@ void CrusherAudioProcessorEditor::resized()
     // Shared DRIVE must remain at the top-left for every model that uses it.
     placeDial(driveDial,
         (ampSelected || asymSelected || bumpySelected || combSelected
-         || crackleSelected || diodeSelected || codecSelected || vocalSelected || cascadeSelected || samplerSelected || loFiSelected || freshSelected || fuzzSelected || hardClipSelected
+         || crackleSelected || diodeSelected || codecSelected || vocalSelected || cascadeSelected || samplerSelected || noiseSelected || loFiSelected || freshSelected || fuzzSelected || hardClipSelected
          || lightningSelected || pixelatedSelected || razorSelected
          || rectifySelected || samuraiSelected || saturationSelected
          || softClipSelected || stressedSelected || tubeSelected) ? 39 : 202,
@@ -7441,6 +7480,12 @@ void CrusherAudioProcessorEditor::resized()
     placeDial(samplerBitsDial, 39, 154);
     placeDial(samplerColourDial, 120, 154);
     placeDial(samplerPunchDial, 201, 154);
+    // Noise: DRIVE / ATT / REL above DYN / TONE / WIDTH.
+    placeDial(noiseAttackDial, 120, 67);
+    placeDial(noiseReleaseDial, 201, 67);
+    placeDial(noiseDynamicsDial, 39, 154);
+    placeDial(noiseToneDial, 120, 154);
+    placeDial(noiseWidthDial, 201, 154);
 
     // Vocal: DRIVE / CHARACTER / PRESENCE above BODY / BITE / SMOOTH.
     placeDial(vocalCharacterDial, 120, 67, 95);
@@ -7645,6 +7690,12 @@ void CrusherAudioProcessorEditor::resized()
 
 void CrusherAudioProcessorEditor::timerCallback()
 {
+    processor.serviceComponentTheme();
+    if (observedThemeRevision != processor.componentThemeRevision())
+    {
+        refreshComponentTheme();
+        if (componentThemeEditor != nullptr) componentThemeEditor->refresh(true);
+    }
     if (componentThemeEditor != nullptr)
         componentThemeEditor->setExternalDialogActive(presetChooserActive || presetOverwriteWindow != nullptr
             || presetDeleteWindow != nullptr || presetFolderNameWindow != nullptr
@@ -7734,8 +7785,7 @@ void CrusherAudioProcessorEditor::saveInterfaceSettings(bool setZoomDefault) con
     // Ordinary preference writes preserve the existing global default zoom.
     const int scalePercent = setZoomDefault ? processor.getEditorZoomPercent()
                                            : loadInterfaceSettings().scalePercent;
-    const double themePercent = themeDial != nullptr
-        ? juce::jlimit(0.0, 100.0, themeDial->slider.getValue()) : 100.0;
+    const double themePercent = processor.componentPalette().themePercent.value_or(50.0);
     juce::String text;
     text << "; Crusher interface settings\r\n"
          << "[GUI]\r\n"

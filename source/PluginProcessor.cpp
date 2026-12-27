@@ -69,6 +69,11 @@ constexpr auto samplerRate = "samplerRate";
 constexpr auto samplerBits = "samplerBits";
 constexpr auto samplerColour = "samplerColour";
 constexpr auto samplerPunch = "samplerPunch";
+constexpr auto noiseAttack = "noiseAttack";
+constexpr auto noiseRelease = "noiseRelease";
+constexpr auto noiseDynamics = "noiseDynamics";
+constexpr auto noiseTone = "noiseTone";
+constexpr auto noiseWidth = "noiseWidth";
 constexpr auto loFiRate = "loFiRate";
 constexpr auto loFiBits = "loFiBits";
 constexpr auto loFiClip = "loFiClip";
@@ -203,13 +208,9 @@ CrusherAudioProcessor::CrusherAudioProcessor()
             static_cast<int>(crusher::sequencer::Waveform::sine), nullptr);
     factoryParameterState = parameters.copyState();
     getSettingsDirectory().createDirectory();
-    themeSettings = getSettingsDirectory();
-    if (themeSettings.createDirectory().failed() || !themeSettings.hasWriteAccess())
-        themeSettings = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-            .getChildFile("Dead Channel Audio").getChildFile(juce::String(JucePlugin_Name) + "_Data")
-            .getChildFile("Settings");
-    themeSettings.createDirectory();
-    templateTheme::readTheme(themeSettings.getChildFile("Theme.xml"), componentColours);
+    // Initialise once, before any editor exists; subsequent instances do not
+    // reload defaults into the already active theme.
+    (void) sharedTheme();
     ensureFactoryInitPreset();
     getSequencesDirectory().createDirectory();
     loadDefaultInterfacePreferences();
@@ -223,6 +224,20 @@ CrusherAudioProcessor::~CrusherAudioProcessor()
 {
     midiCaptureEnabled.store(false, std::memory_order_release);
     stopTimer();
+}
+
+templateTheme::SharedThemeStore& CrusherAudioProcessor::sharedTheme()
+{
+    static templateTheme::SharedThemeStore theme([] {
+        auto directory = getSettingsDirectory();
+        if (directory.createDirectory().failed() || !directory.hasWriteAccess())
+            directory = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                .getChildFile("Dead Channel Audio").getChildFile(juce::String(JucePlugin_Name) + "_Data")
+                .getChildFile("Settings");
+        directory.createDirectory();
+        return directory;
+    }());
+    return theme;
 }
 
 void CrusherAudioProcessor::writeMidiMappingsToState(juce::ValueTree& state) const
@@ -827,6 +842,10 @@ CrusherAudioProcessor::createParameterLayout()
                     return juce::String("Q ") + juce::String(physical, 2);
                 if (kind == Kind::diodeEnv)
                     return juce::String(physical, 1) + " ms";
+                if (kind == Kind::noiseAttack || kind == Kind::noiseRelease)
+                    return juce::String(physical, physical < 1.0 ? 3 : physical < 10.0 ? 2 : 1) + " ms";
+                if (kind == Kind::noiseDynamics || kind == Kind::noiseTone)
+                    return physical == 0.0 ? juce::String("0%") : juce::String(physical, 1) + "%";
                 if (kind == Kind::loFiBits || kind == Kind::samplerBits)
                     return juce::String(physical, 1) + " bits";
                 if (kind == Kind::cascadeStages)
@@ -879,7 +898,7 @@ CrusherAudioProcessor::createParameterLayout()
         juce::StringArray { "Soft Clip", "Saturation", "Tube", "Rectify",
             "Crackle", "Lightning", "Amp", "Bumpy", "Asym", "Razor",
             "Pixelated", "Comb", "Stressed", "Samurai", "Fresh",
-            "Hard Clip", "Fuzz", "Hump", "Diode Clip", "Lo-Fi", "Codec", "Vocal", "Cascade", "Sampler" }, 6));
+            "Hard Clip", "Fuzz", "Hump", "Diode Clip", "Lo-Fi", "Codec", "Vocal", "Cascade", "Sampler", "Noise" }, 6));
     // Shared wet-engine controls: stereo is the original, untouched default.
     layout.push_back(std::make_unique<APC>(
         juce::ParameterID(ParameterIds::distMode, 1), "Distortion Input Mode",
@@ -1364,8 +1383,11 @@ CrusherAudioProcessor::createParameterLayout()
 
     // Retain the existing ENV destination catalogue independently of the SEQ banks.
     juce::StringArray envelopeTargetNames { "None" };
-    for (int i = 0; i < crusher::sequencer::originalTargetCount; ++i)
-        envelopeTargetNames.add(crusher::sequencer::targets[static_cast<size_t>(i)].displayName);
+    for (int i = 1; i <= crusher::sequencer::envelopeTargetCount; ++i)
+    {
+        const auto target = crusher::sequencer::targetForEnvelopeChoice(i);
+        envelopeTargetNames.add(crusher::sequencer::targets[static_cast<size_t>(target - 1)].displayName);
+    }
     for (int slot = 0; slot < envelopeSlotCount; ++slot)
         layout.push_back(std::make_unique<APC>(
             juce::ParameterID("envTarget" + juce::String(slot + 1), 1),
@@ -1427,6 +1449,23 @@ CrusherAudioProcessor::createParameterLayout()
              item.first == ParameterIds::samplerBits ? 67.0f : 50.0f),
             attributesFor(item.first)));
 
+    // Noise is appended; every earlier model index and parameter ID survives.
+    for (const auto& item : std::array<std::pair<const char*, const char*>, 5> {{
+             { ParameterIds::noiseAttack, "Noise Attack" },
+             { ParameterIds::noiseRelease, "Noise Release" },
+             { ParameterIds::noiseDynamics, "Noise Dynamics" },
+             { ParameterIds::noiseTone, "Noise Tone" },
+             { ParameterIds::noiseWidth, "Noise Width" } }})
+    {
+        const float initial = item.first == ParameterIds::noiseAttack ? 40.0f
+            : item.first == ParameterIds::noiseRelease ? 45.0f
+            : item.first == ParameterIds::noiseWidth ? 75.0f : 50.0f;
+        layout.push_back(std::make_unique<APF>(
+            juce::ParameterID(item.first, 1), item.second,
+            juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), initial,
+            attributesFor(item.first)));
+    }
+
     return { layout.begin(), layout.end() };
 }
 
@@ -1487,6 +1526,11 @@ void CrusherAudioProcessor::bindParameterPointers()
     raw.samplerBits = bind(ParameterIds::samplerBits);
     raw.samplerColour = bind(ParameterIds::samplerColour);
     raw.samplerPunch = bind(ParameterIds::samplerPunch);
+    raw.noiseAttack = bind(ParameterIds::noiseAttack);
+    raw.noiseRelease = bind(ParameterIds::noiseRelease);
+    raw.noiseDynamics = bind(ParameterIds::noiseDynamics);
+    raw.noiseTone = bind(ParameterIds::noiseTone);
+    raw.noiseWidth = bind(ParameterIds::noiseWidth);
     raw.loFiRate = bind(ParameterIds::loFiRate);
     raw.loFiBits = bind(ParameterIds::loFiBits);
     raw.loFiClip = bind(ParameterIds::loFiClip);
@@ -1784,8 +1828,9 @@ void CrusherAudioProcessor::randomiseSequencerTargets(int bank)
 
 bool CrusherAudioProcessor::isSequencerTargetAssigned(int targetChoice) const noexcept
 { return assignedSequencerBank(targetChoice) >= 0; }
-bool CrusherAudioProcessor::isEnvelopeChoiceAssigned(int choice) const noexcept
+bool CrusherAudioProcessor::isEnvelopeChoiceAssigned(int targetChoice) const noexcept
 {
+    const int choice = crusher::sequencer::envelopeChoiceForTarget(targetChoice);
     if (choice <= 0) return false;
     for (auto* target : raw.envTargets)
         if (juce::roundToInt(load(target)) == choice)
@@ -1810,9 +1855,10 @@ int CrusherAudioProcessor::getEnvelopeAssignmentCount() const noexcept
 
 bool CrusherAudioProcessor::assignEnvelopeTarget(const juce::String& parameterId)
 {
-    const int choice = crusher::sequencer::targetChoiceForParameter(parameterId);
-    if (choice <= 0 || choice > crusher::sequencer::originalTargetCount) return false;
-    if (isEnvelopeChoiceAssigned(choice)) return true;
+    const int targetChoice = crusher::sequencer::targetChoiceForParameter(parameterId);
+    const int choice = crusher::sequencer::envelopeChoiceForTarget(targetChoice);
+    if (choice <= 0) return false;
+    if (isEnvelopeChoiceAssigned(targetChoice)) return true;
     for (int slot = 0; slot < envelopeSlotCount; ++slot)
         if (juce::roundToInt(load(raw.envTargets[static_cast<size_t>(slot)])) == 0)
         {
@@ -1835,7 +1881,8 @@ bool CrusherAudioProcessor::assignEnvelopeTarget(const juce::String& parameterId
 
 bool CrusherAudioProcessor::clearEnvelopeTarget(const juce::String& parameterId)
 {
-    const int choice = crusher::sequencer::targetChoiceForParameter(parameterId);
+    const int choice = crusher::sequencer::envelopeChoiceForTarget(
+        crusher::sequencer::targetChoiceForParameter(parameterId));
     if (choice <= 0) return false;
     for (int slot = 0; slot < envelopeSlotCount; ++slot)
         if (juce::roundToInt(load(raw.envTargets[static_cast<size_t>(slot)])) == choice)
@@ -1939,6 +1986,7 @@ void CrusherAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     vocalProcessor.prepare(currentSampleRate);
     cascadeProcessor.prepare(currentSampleRate);
     samplerProcessor.prepare(currentSampleRate);
+    noiseProcessor.prepare(currentSampleRate);
     lightningProcessor.prepare(currentSampleRate);
     pixelatedProcessor.prepare(currentSampleRate);
     razorProcessor.prepare(currentSampleRate);
@@ -2031,6 +2079,11 @@ void CrusherAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     resetSmoother(samplerBitsValue, load(raw.samplerBits) * 0.01f);
     resetSmoother(samplerColourValue, load(raw.samplerColour) * 0.01f);
     resetSmoother(samplerPunchValue, load(raw.samplerPunch) * 0.01f);
+    resetSmoother(noiseAttackValue, load(raw.noiseAttack) * 0.01f);
+    resetSmoother(noiseReleaseValue, load(raw.noiseRelease) * 0.01f);
+    resetSmoother(noiseDynamicsValue, load(raw.noiseDynamics) * 0.01f);
+    resetSmoother(noiseToneValue, load(raw.noiseTone) * 0.01f);
+    resetSmoother(noiseWidthValue, load(raw.noiseWidth) * 0.01f);
     resetSmoother(loFiRateValue, load(raw.loFiRate) * 0.01f);
     resetSmoother(loFiBitsValue, load(raw.loFiBits) * 0.01f);
     resetSmoother(loFiClipValue, load(raw.loFiClip) * 0.01f);
@@ -2510,6 +2563,9 @@ void CrusherAudioProcessor::processBlock(
         || (transitioningModels && previousDistortionType == 22));
     const bool samplerInUse = distortionMayRun && (currentDistortionType == 23
         || (transitioningModels && previousDistortionType == 23));
+    const bool noiseInUse = distortionMayRun && (currentDistortionType == 24
+        || (transitioningModels && previousDistortionType == 24));
+    if (!noiseInUse) noiseProcessor.deactivate();
     const bool codecInUse = distortionMayRun && (currentDistortionType == 20
         || (transitioningModels && previousDistortionType == 20));
     const bool loFiInUse = distortionMayRun && (currentDistortionType == 19
@@ -2628,6 +2684,22 @@ void CrusherAudioProcessor::processBlock(
         sequenced(crusher::sequencer::samplerColourTargetChoice, raw.samplerColour) * 0.01f));
     updateSamplerControl(samplerPunchValue, juce::jlimit(0.0f, 1.0f,
         sequenced(crusher::sequencer::samplerPunchTargetChoice, raw.samplerPunch) * 0.01f));
+
+    const auto updateNoiseControl = [noiseInUse](LinearSmoother& smoother, float target)
+    {
+        if (noiseInUse) smoother.setTargetValue(target);
+        else smoother.setCurrentAndTargetValue(target);
+    };
+    updateNoiseControl(noiseAttackValue, juce::jlimit(0.0f, 1.0f,
+        sequenced(crusher::sequencer::noiseAttackTargetChoice, raw.noiseAttack) * 0.01f));
+    updateNoiseControl(noiseReleaseValue, juce::jlimit(0.0f, 1.0f,
+        sequenced(crusher::sequencer::noiseReleaseTargetChoice, raw.noiseRelease) * 0.01f));
+    updateNoiseControl(noiseDynamicsValue, juce::jlimit(0.0f, 1.0f,
+        sequenced(crusher::sequencer::noiseDynamicsTargetChoice, raw.noiseDynamics) * 0.01f));
+    updateNoiseControl(noiseToneValue, juce::jlimit(0.0f, 1.0f,
+        sequenced(crusher::sequencer::noiseToneTargetChoice, raw.noiseTone) * 0.01f));
+    updateNoiseControl(noiseWidthValue, juce::jlimit(0.0f, 1.0f,
+        sequenced(crusher::sequencer::noiseWidthTargetChoice, raw.noiseWidth) * 0.01f));
 
     const auto updateLoFiControl = [loFiInUse](LinearSmoother& smoother,
                                                float target) noexcept
@@ -3186,6 +3258,16 @@ void CrusherAudioProcessor::processBlock(
                 controls.punch = samplerPunchValue.getNextValue();
                 samplerProcessor.setControls(controls);
             }
+            if (noiseInUse)
+            {
+                crusher::noise::Controls controls;
+                controls.attack = noiseAttackValue.getNextValue();
+                controls.release = noiseReleaseValue.getNextValue();
+                controls.dynamics = noiseDynamicsValue.getNextValue();
+                controls.tone = noiseToneValue.getNextValue();
+                controls.width = noiseWidthValue.getNextValue();
+                noiseProcessor.setControls(controls);
+            }
             if (loFiInUse)
             {
                 crusher::lofi::Controls controls;
@@ -3367,14 +3449,18 @@ void CrusherAudioProcessor::processBlock(
                 };
                 shapedL = preFilterShape(distortionInputL, 0, currentDistortionType);
                 shapedR = preFilterShape(distortionInputR, 1, currentDistortionType);
+                if (currentDistortionType == 24)
+                    noiseProcessor.applyWidth(distortionInputL, distortionInputR, shapedL, shapedR);
                 // Keep Amp's original pre-distortion Mono sound, including
                 // its single processed channel being copied to both sides.
                 if (monoDistInput && currentDistortionType == 6)
                     shapedR = shapedL;
                 if (changingType)
                 {
-                    const float oldL = preFilterShape(distortionInputL, 0, previousDistortionType);
+                    float oldL = preFilterShape(distortionInputL, 0, previousDistortionType);
                     float oldR = preFilterShape(distortionInputR, 1, previousDistortionType);
+                    if (previousDistortionType == 24)
+                        noiseProcessor.applyWidth(distortionInputL, distortionInputR, oldL, oldR);
                     if (monoDistInput && previousDistortionType == 6)
                         oldR = oldL;
                     shapedL = oldL + (shapedL - oldL) * typeBlend;

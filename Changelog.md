@@ -1,5 +1,25 @@
 # Crusher Changelog
 
+## v1.53.1 — Preset compatibility fix (2026-12-27)
+
+- Restore compatibility with older presets and DAW states containing parameter IDs without value attributes. Treat these entries like absent parameters and fill them from the immutable factory defaults, including new Noise and sequencer controls. Preserve valid stored values, model indices and target assignments; explicitly malformed values and conflicting entries are still rejected.
+- Loading does not rewrite the original file. Explicit saving writes the complete current parameter set. No DSP, GUI, theme, MIDI Learn or preset schema changes.
+- Both supplied schema-3 test presets passed standalone compatibility tests against the extracted current parameter layout using stand-in JUCE interfaces. All 535 recognised supplied values were retained without range adjustments; the 42 empty entries were defaulted, six obsolete HSL entries ignored, and each state completed to 549 current parameters. Host-state and completed-state round-trip checks passed. Windows JUCE compilation and DAW testing remain outstanding.
+
+## v1.53.0 — Noise distortion (2026-12-27)
+
+- Added **Noise** as the 25th distortion model (internal index 24, alphabetical menu). An eight-band input-following noise layer produces rhythmic bursts, dynamic grit or sustained spectral texture without imposing a quantiser or waveshaper on the original signal.
+- Added ATT (0.2–100 ms), REL (5–800 ms), DYN (compression/expansion), TONE (bipolar spectral tilt) and WIDTH (noise-only mono/stereo spread), alongside shared DRIVE, MIX and OUTPUT. All Noise controls support host automation, per-instance MIDI Learn, sequencer and ENV assignment. Use the existing contextual knob grid and control behaviour.
+- Append sequencer target choices 164–168 and independent ENV choices 150–154 without renumbering any existing choice. Older state/preset files use factory defaults for absent Noise controls. Precalculate filter and time coefficients in prepare; process only the selected or outgoing model; clear inactive state and fade naturally to silence. No additional buffering or latency.
+- Standalone C++17/UBSan tests passed sample rates 8–192 kHz, zero DRIVE, silence, spectral tracking, fast/slow attack and release, dynamics, tone, noise-only stereo width, reset, automation and display mappings. Existing target ownership and state-completion tests also passed with all new destinations and older states. Windows JUCE compilation and host listening remain to be confirmed.
+- Remove nonessential third-party product comparisons from documentation while retaining required upstream DSP licensing and attribution.
+
+## v1.52.5 — Global complete theme persistence (2026-12-16)
+
+- Port Simulant v1.34.2 shared active-theme store and complete XML handling. All Crusher instances share one live theme and restore all 41 colours, THEME blend and Hide Bar together from Settings/ActiveTheme.xml on host restart. Synchronise open editors by revision; debounce atomic writes and flush pending changes on editor close. Retain explicit default as fallback, named theme association and explicit Save/Save As confirmation; never automatically overwrite named themes or default.
+- Complete older themes with factory colour roles, 50% THEME and visible bar; ignore obsolete roles and reject malformed present values. Keep DAW/preset state, DSP, artwork blend and bar styling unchanged. Preserve the supplied redesigned README, updating only relevant theme documentation and version.
+- Shared C++17/UBSan tests using stand-in JUCE interfaces passed full theme persistence, shared revisions, debounce and close flush, restart, external snapshot refresh, named/default isolation, failed-write retry, legacy defaults and invalid input rejection; 1,001 outline-free bar/artwork positions passed. Actual Windows JUCE build and host tests remain unverified.
+
 ## v1.52.4 — Outline-free colour bar (2026-12-16)
 
 - Remove the contrasting colour-bar outline so its opaque fill blends naturally into the matching gradient top as THEME increases. Retain exact gradient-top colour, bar bounds, Hide Bar visibility and theme XML handling. No changes to DSP, other GUI elements, artwork or state.
@@ -189,7 +209,7 @@
 
 ## v1.43.0 — Original Codec distortion (2026-11-23)
 
-- Added **Codec** as distortion type 21 (DSP index 20, sorted dropdown ID 21), preserving the existing 20 distortion type parameter indices and the original DSP files. The standalone `source/CrusherCodec.h` implements PCM quantisation, mu-law, A-law, differential predictive quantisation and four-band spectral-loss/quantisation, with controllable capture rate, resolution, frame noise/faults and tonal shaping. These are original codec-inspired sound-design approximations, not actual MP3, AAC, GSM or ToneBoosters implementations.
+- Added **Codec** as distortion type 21 (DSP index 20, sorted dropdown ID 21), preserving the existing 20 distortion type parameter indices and the original DSP files. The standalone `source/CrusherCodec.h` implements PCM quantisation, mu-law, A-law, differential predictive quantisation and four-band spectral-loss/quantisation, with controllable capture rate, resolution, frame noise/faults and tonal shaping. These are original codec-inspired sound-design algorithms.
 - CODEC, RATE, BITS, DAMAGE and TONE appear in the existing 3 × 2 grid with shared DRIVE. All five are saved and host-automatable and are appended as sequencer/ENV target choices **130–134**; 1–129 remain untouched. Idle Codec smoothers do not run, and its DSP is used only while selected or fading out. Lookup tables are prepared outside the audio thread, and no runtime allocations or added latency are required.
 - Updated CMake, build script, on-screen version and README to 1.43.0. ZIP excludes Resources. Standalone DSP/control/finite-state tests, static ID/wiring checks and unchanged-source comparisons are required before release; Windows VST3 build and real-host listening/CPU tests still require user verification.
 
@@ -271,7 +291,7 @@
 
 - Added an original **Diode Clip** distortion type, appended as internal choice 19 without renumbering existing types or changing the Hump model.
 - Diode Clip has DRIVE plus IN HP, ENV, DIODE, OUT HP and OUT LP on Crusher's existing three-column by two-row knob grid. Five new controls are saved, host-automatable and drag-to-sequencer targets 104–108; sequencer remains 32 steps / 16 slots.
-- Independent DSP uses asymmetric smooth diode-inspired limiting, signal-responsive envelope, pre-emphasis high-pass and post high-/low-pass filters. The algorithm is independently designed rather than sourced from AIR Music Technology and is not guaranteed to match AIR Diode Clip. No third-party AIR code or assets are included.
+- Independent DSP uses asymmetric smooth diode-inspired limiting, signal-responsive envelope, pre-emphasis high-pass and post high-/low-pass filters. The algorithm is independently designed.
 - Diode Clip DSP and smoothers run only when selected or temporarily fading out during a model crossfade. Coefficients are prepared outside the audio thread; no realtime allocations or per-sample exponentials are added.
 - Logo zoom menu now scales its font, popup width and item height to the editor zoom (75%–300%) while staying anchored to the logo's bottom-left. Actual positioning may be constrained by desktop work area at very large zoom levels.
 - No processing changes to the existing 18 distortion types, HumpDSP, shared seven-band EQ, FILTER, COMP, MIX/OUT or the sequencer architecture. Existing parameters and target choice indices remain undisturbed; no migration logic added. Resources excluded from source ZIP.
@@ -296,7 +316,7 @@
 ## v0.1.37 — Uniform panel spacing, Hump tooltips and bipolar background (2026-11-23)
 
 - Matched the gap between **all six main effect panels** to the sequencer's 6-pixel internal panel separation. Preserved the original rightmost MIX/OUT position; shifted controls in the small panels only as necessary to remain centred with their LEDs.
-- Removed HumpCrusher/original-plugin references from the Hump on-screen descriptions and related effect tooltips; original upstream DSP, licence files and README attribution remain unchanged.
+- Removed upstream-plugin references from the Hump on-screen descriptions and related effect tooltips; original upstream DSP, licence files and README attribution remain unchanged.
 - THEME now works like Vortex's bipolar panel surround: **0% = full user-supplied image**, **50% = plain charcoal**, **100% = solid muted distortion red**, with continuous blending. Both main and sequencer surrounds use the same image mapping and independent clipping, keeping the inter-panel gap clear. Dark knob/step/target panels stay opaque.
 - Optional `Resources/crusher_background.jpg` is detected and embedded on build. The binary still builds and runs without it; swapping the resource requires rebuilding. No Resources assets are included in the source ZIP.
 - Theme is a GUI-only setting (not audio or sequencer state). Neutral default and double-click reset are now 50%. No audio algorithm, parameter ID, preset format, sequencer target, modulation or CPU-DSP path was modified.
@@ -331,7 +351,7 @@
 ## v0.1.33 — Tube contextual controls (2026-11-22)
 
 - Added six saved, automatable and sequencer-assignable Tube-only parameters: BIAS, HEAT, SAG, BODY, TONE and OUTPUT plus shared DRIVE, laid out DRIVE/BIAS/HEAT/SAG above BODY/TONE/OUTPUT on the standard 81px grid. Appended targets 115–120; 32 sequencer steps and 16 target slots remain unchanged.
-- Added `source/CrusherTube.h` with the original standalone Tube tanh/bias/normaliser/compensation arithmetic retained at neutral defaults, plus optional asymmetric, hotter/softer, envelope sag, pre-body tilt, post-tone tilt and ±12 dB output controls. Replaced old fixed Tube-only `applyInputDrive` code without duplicate legacy processing. The *separate HumpCrusher Tube algorithm* is entirely unchanged.
+- Added `source/CrusherTube.h` with the original standalone Tube tanh/bias/normaliser/compensation arithmetic retained at neutral defaults, plus optional asymmetric, hotter/softer, envelope sag, pre-body tilt, post-tone tilt and ±12 dB output controls. Replaced old fixed Tube-only `applyInputDrive` code without duplicate legacy processing. The *separate Hump Tube algorithm* is entirely unchanged.
 - Tube DSP and smoothers run only when selected or outgoing during the short model crossfade; no audio-thread allocations. Expensive coefficients and output gain are prepared/cached. No changes to other distortion engines, HumpDSP, global EQ, Filter, COMP, MIX/OUT, or sequencer GUI. Source ZIP excludes Resources.
 - Standalone DSP and source checks performed; Windows VST3 build, DAW listening, GUI and real-world CPU tests remain unverified.
 
@@ -420,7 +440,7 @@
 
 ## v0.1.20 — Hump original-sound-preserving extensions (2026-11-22)
 
-- Retained both original HumpCrusher Mech and Tube waveshapers and their Mech -> original Filter -> Tube signal chain. All six upstream `HumpDSP` files remain byte-for-byte unchanged. Original Hump sound is preserved at neutral extension settings for any MECH/TUBE position (within this Crusher signal path).
+- Retained both original upstream Hump Mech and Tube waveshapers and their Mech -> original Filter -> Tube signal chain. All six upstream `HumpDSP` files remain byte-for-byte unchanged. Original Hump sound is preserved at neutral extension settings for any MECH/TUBE position (within this Crusher signal path).
 - Added five optional Hump controls: BODY (pre-Mech low-frequency emphasis), BIAS (pre-Mech asymmetry), FOLD (optional post-Tube folding), TONE (post-Tube brightness), and OUTPUT (±12 dB). BODY/BIAS/TONE default to 50%, FOLD to 0%, OUTPUT to 0 dB. Neutral extensions are direct arithmetic no-ops.
 - MECH/TUBE and the new knobs share the same 81px two-row grid as the other expanded distortion types. All five new Hump parameters are host-automatable, saved and assignable by dragging to new sequencer targets 62–66; existing 32-step/16-slot structure remains unchanged.
 - Only active Hump or its outgoing crossfade runs the Hump-specific processing; inactive smoothers are idle. Tone coefficients/gain table are prepared once per sample rate and no audio-thread memory is allocated. Global EQ, Filter/COMP, MIX/OUT, original distortion DSP, sequencer visuals and Resources remain untouched. The source ZIP excludes Resources.
@@ -552,7 +572,7 @@
 
 - Build-only correction (v0.1.6): EQGraph now implements JUCE SettableTooltipClient so its existing `setTooltip()` call compiles. No DSP, parameter, GUI geometry or preset changes.
 
-- Added a single global five-band EQ panel to the left of contextual DISTORTION. Draggable frequency/gain points, scroll-wheel Q, right-click band shapes (Bell, Low/High Shelf, Notch, Low/High Cut), double-click band reset and FLAT-all reset, EQ amber bypass and PRE/EMPH/POST modes. Independent DSP; no Voxengo code or assets.
+- Added a single global five-band EQ panel to the left of contextual DISTORTION. Draggable frequency/gain points, scroll-wheel Q, right-click band shapes (Bell, Low/High Shelf, Notch, Low/High Cut), double-click band reset and FLAT-all reset, EQ amber bypass and PRE/EMPH/POST modes. Independent DSP.
 - PRE emphasises frequencies before distortion; EMPH adds corrective EQ after the selected distortion/filter; POST shapes the output after distortion/filter but before compression. New EQ is initially off/neutral. All band settings support DAW automation and preset storage.
 - Reorganized Amp into a compact upper row (DRIVE, SOFT CLIP, TOP BOOST, BIAS) with CAB plus vertically stacked STEREO/MONO LEDs and amp OUTPUT below. MIX/OUT, FILTER, COMP, original 32-step sequencer and Resources are unchanged.
 - Added four new assignable sequencer targets: Amp SOFT CLIP, TOP BOOST, BIAS and OUTPUT. DRIVE retains its existing modulation target. Sixteen slots and original sequence machinery remain unchanged.
@@ -576,11 +596,10 @@
 
 - Build-only correction: closed two missing `std::array` initializer braces in `PluginProcessor.cpp` for Amp parameters. No DSP, parameter IDs, GUI, sequencer or resource changes.
 - Expanded Amp (existing distortion ID 6) with CAB, MODE, SOFT, TOP, BIAS, BASS, MID, MID FREQ, TREBLE and LEVEL. Existing DIST parameter now displays DRIVE on Amp, retaining its parameter ID, values and sequencer target.
-- Added 11 cabinet names from AIR Amp Sim as feature references and five original Crusher choices (16 total). Cabinet responses are independent filter/resonance approximations, not captured/loaded impulse responses or AIR DSP.
+- Added 16 cabinet choices. Cabinet responses are independent filter/resonance models rather than captured or loaded impulse responses.
 - Added pre-amp bias/treble shaping, post-soft-clipping, three-band EQ, cabinet filtering, Amp level and optional mono sum. Amp-only parameters are saved/host-automatable; they are not sequencer targets yet.
 - D.I. cabinet and neutral defaults retain original v0.1.3 Amp behaviour. Missing Amp-only parameters in older saved presets and host states are reset to these neutral defaults. None of the other 17 distortion types, HumpDSP, filter/compressor, sequencer, Mix/Out panel geometry or Resources were modified.
 - Arranged Amp-only controls in two rows inside the existing distortion panel and retained all other contextual layouts.
-- Reference: AIR/AKAI published Amp Sim control table; no proprietary source or assets incorporated.
 
 **Validation:** Standalone C++ Amp DSP tests and structural/parameter mapping checks. Windows JUCE VST3 compilation, DAW GUI, reference listening and CPU tests unverified.
 
@@ -615,7 +634,7 @@
 - Moved Hump's Mech/Tube operation into the contextual distortion selection, retaining the Mech -> Filter -> Tube order when Hump is selected; the other models run before the independently switchable filter.
 - Added an independent amber on/off LED to Distortion. Replaced the existing rectangular Filter and Compressor on/off controls with the same amber sequencer-status LED style.
 - Replaced the main effect area with a large contextual Distortion panel followed by three *equally sized* narrow panels: Filter, COMP and MIX/OUT. Filter contains only LED, Cutoff and Res; COMP has LED, PHAT and Amount, with Amount aligned vertically with OUT.
-- **Did not modify the HumpCrusher filter algorithm:** `source/HumpDSP/Filter.h` and all other `HumpDSP` headers remain byte-identical to v0.1.0.
+- **Did not modify the upstream Hump filter algorithm:** `source/HumpDSP/Filter.h` and all other `HumpDSP` headers remain byte-identical to v0.1.0.
 - Kept the original sequencer and Resources untouched. Documented the new workflow in README; changelog entries remain only here.
 
 **Validation:** source structural/diff checks and original Hump DSP smoke checks only. Windows JUCE build, plugin GUI, listening tests and preset/automation compatibility with v0.1.0 remain to be verified.

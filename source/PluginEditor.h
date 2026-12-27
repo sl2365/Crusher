@@ -299,6 +299,7 @@ private:
     LookAndFeel lookAndFeel;
     LookAndFeel zoomMenuLookAndFeel { false, true };
     juce::Component content;
+    std::uint64_t observedThemeRevision = 0;
     juce::ToggleButton componentThemeButton;
     std::unique_ptr<templateTheme::ComponentThemeEditor> componentThemeEditor;
     bool presetChooserActive = false;
@@ -355,6 +356,11 @@ private:
     Dial* samplerBitsDial = nullptr;
     Dial* samplerColourDial = nullptr;
     Dial* samplerPunchDial = nullptr;
+    Dial* noiseAttackDial = nullptr;
+    Dial* noiseReleaseDial = nullptr;
+    Dial* noiseDynamicsDial = nullptr;
+    Dial* noiseToneDial = nullptr;
+    Dial* noiseWidthDial = nullptr;
     Dial* loFiRateDial = nullptr;
     Dial* loFiBitsDial = nullptr;
     Dial* loFiClipDial = nullptr;

@@ -47,6 +47,7 @@ juce::Result complete(juce::ValueTree& incoming, const juce::ValueTree& factory,
     }
 
     std::set<juce::String> seen;
+    bool foundValue = false;
     for (int i = 0; i < incoming.getNumChildren(); ++i)
     {
         const auto source = incoming.getChild(i);
@@ -57,6 +58,11 @@ juce::Result complete(juce::ValueTree& incoming, const juce::ValueTree& factory,
         if (field == fields.end()) continue; // Obsolete parameter, not part of this product's current layout.
         if (!seen.insert(id).second)
             return juce::Result::fail("Duplicate preset parameter: " + id);
+
+        // Older saves can contain PARAM placeholders with an ID but no value.
+        // Treat these exactly like absent parameters: retain the factory default.
+        // An explicitly supplied, malformed value is still an error.
+        if (!source.hasProperty("value")) continue;
 
         double value = 0;
         if (!number(source.getProperty("value"), value))
@@ -80,10 +86,11 @@ juce::Result complete(juce::ValueTree& incoming, const juce::ValueTree& factory,
                 value < range.start ? range.start : range.end, nullptr);
         else
             field->second.setProperty("value", source.getProperty("value"), nullptr);
+        foundValue = true;
     }
 
-    if (seen.empty())
-        return juce::Result::fail("No recognised preset parameters.");
+    if (!foundValue)
+        return juce::Result::fail("No recognised preset parameter values.");
 
     // Before exclusive ownership, duplicate assignments could be legitimate.
     // Keep the earliest bank/slot for old schemas; current-schema duplicates

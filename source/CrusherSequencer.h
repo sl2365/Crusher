@@ -69,7 +69,7 @@ struct TargetInfo
     const char* displayName;
 };
 
-inline constexpr std::array<TargetInfo, 163> targets
+inline constexpr std::array<TargetInfo, 168> targets
 {{
     { "distOutput", "Dist Output" },
     { "mix", "Dry / Wet" },
@@ -234,7 +234,12 @@ inline constexpr std::array<TargetInfo, 163> targets
     { "sequencerStart_b3", "S3 Start" },
     { "sequencerEnd_b3", "S3 End" },
     { "sequencerGateAttack", "Gate Att" },
-    { "sequencerGateRelease", "Gate Rel" }
+    { "sequencerGateRelease", "Gate Rel" },
+    { "noiseAttack", "Noise Attack" },
+    { "noiseRelease", "Noise Release" },
+    { "noiseDynamics", "Noise Dynamics" },
+    { "noiseTone", "Noise Tone" },
+    { "noiseWidth", "Noise Width" }
 }};
 
 inline constexpr int distOutputTargetChoice = 1;
@@ -396,6 +401,30 @@ static_assert(samplerPunchTargetChoice == 149, "Preserve Crusher target IDs");
 inline constexpr int originalTargetCount = 149;
 inline constexpr int sequencerGateAttackTargetChoice = 162;
 inline constexpr int sequencerGateReleaseTargetChoice = 163;
+inline constexpr int noiseAttackTargetChoice = 164;
+inline constexpr int noiseReleaseTargetChoice = 165;
+inline constexpr int noiseDynamicsTargetChoice = 166;
+inline constexpr int noiseToneTargetChoice = 167;
+inline constexpr int noiseWidthTargetChoice = 168;
+static_assert(noiseWidthTargetChoice == static_cast<int>(targets.size()));
+// ENV has its own historic catalogue (1..149). Append only Noise, so new
+// SEQ bank and Gate target IDs remain independent and existing ENV values
+// do not change meaning.
+inline constexpr int envelopeTargetCount = originalTargetCount + 5;
+inline constexpr int envelopeChoiceForTarget(int choice) noexcept
+{
+    if (choice > 0 && choice <= originalTargetCount) return choice;
+    if (choice >= noiseAttackTargetChoice && choice <= noiseWidthTargetChoice)
+        return originalTargetCount + choice - noiseAttackTargetChoice + 1;
+    return 0;
+}
+inline constexpr int targetForEnvelopeChoice(int choice) noexcept
+{
+    if (choice > 0 && choice <= originalTargetCount) return choice;
+    if (choice > originalTargetCount && choice <= envelopeTargetCount)
+        return noiseAttackTargetChoice + choice - originalTargetCount - 1;
+    return 0;
+}
 inline constexpr int bankControlChoice(int baseChoice, int bank) noexcept
 {
     return bank == 0 ? baseChoice : 150 + (bank - 1) * 6 + baseChoice - sequencerAttackTargetChoice;

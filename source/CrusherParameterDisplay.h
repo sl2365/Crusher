@@ -7,6 +7,7 @@
 #include <cmath>
 #include <string_view>
 #include "CrusherSampler.h"
+#include "CrusherNoise.h"
 
 namespace crusher::display
 {
@@ -14,7 +15,8 @@ enum class Kind
 {
     percent, filterCutoff, filterQ, codecMode, codecRate, codecBits,
     loFiRate, loFiBits, diodeInputHP, diodeEnv, diodeOutputHP,
-    diodeOutputLP, freshFreq, razorFreq, fuzzTone, crackleDensity, cascadeStages, samplerModel, samplerRate, samplerBits
+    diodeOutputLP, freshFreq, razorFreq, fuzzTone, crackleDensity, cascadeStages, samplerModel, samplerRate, samplerBits,
+    noiseAttack, noiseRelease, noiseDynamics, noiseTone
 };
 
 constexpr Kind kindFor(std::string_view id) noexcept
@@ -39,6 +41,10 @@ constexpr Kind kindFor(std::string_view id) noexcept
          : id == "samplerModel" ? K::samplerModel
          : id == "samplerRate" ? K::samplerRate
          : id == "samplerBits" ? K::samplerBits
+         : id == "noiseAttack" ? K::noiseAttack
+         : id == "noiseRelease" ? K::noiseRelease
+         : id == "noiseDynamics" ? K::noiseDynamics
+         : id == "noiseTone" ? K::noiseTone
          : K::percent;
 }
 
@@ -70,6 +76,9 @@ inline double toPhysical(Kind kind, double percent, double sampleRate) noexcept
         case K::samplerModel:  return std::round(5.0 * p);
         case K::samplerRate:   return crusher::sampler::rateHz(p, sampleRate);
         case K::samplerBits:   return 4.0 + 12.0 * p;
+        case K::noiseAttack:   return crusher::noise::timeMs(p, crusher::noise::attackMinMs, crusher::noise::attackMaxMs);
+        case K::noiseRelease:  return crusher::noise::timeMs(p, crusher::noise::releaseMinMs, crusher::noise::releaseMaxMs);
+        case K::noiseDynamics: case K::noiseTone: return 200.0 * p - 100.0;
         case K::codecMode:     return static_cast<double>(std::min(4, static_cast<int>(5.0 * p)));
         case K::codecRate:     return sr * std::pow(800.0 / sr, p);
         case K::codecBits:     return static_cast<double>(std::clamp(
@@ -113,6 +122,9 @@ inline double toPercent(Kind kind, double physical, double sampleRate) noexcept
         case K::samplerModel:  p = std::clamp(std::round(physical), 0.0, 5.0) / 5.0; break;
         case K::samplerRate:   { const double hi = crusher::sampler::maximumRate(sampleRate); p = hi > 4000.0 ? logPosition(hi, 4000.0) : 0.0; break; }
         case K::samplerBits:   p = (physical - 4.0) / 12.0; break;
+        case K::noiseAttack:   p = crusher::noise::timePosition(physical, crusher::noise::attackMinMs, crusher::noise::attackMaxMs); break;
+        case K::noiseRelease:  p = crusher::noise::timePosition(physical, crusher::noise::releaseMinMs, crusher::noise::releaseMaxMs); break;
+        case K::noiseDynamics: case K::noiseTone: p = (physical + 100.0) / 200.0; break;
         case K::codecMode:     p = (std::clamp(std::lround(physical), 0L, 4L) + 0.5) / 5.0; break;
         case K::codecRate:     p = logPosition(sr, 800.0); break;
         case K::codecBits:     p = (physical - 2.0) / 10.0; break;

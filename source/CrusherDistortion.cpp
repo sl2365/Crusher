@@ -125,7 +125,7 @@ float CrusherAudioProcessor::processDistortionType(
         && distortionType != 14 && distortionType != 15
         && distortionType != 16 && distortionType != 10
         && distortionType != 9 && distortionType != 13 && distortionType != 12
-        && distortionType != 2 && distortionType != 18)
+        && distortionType != 2 && distortionType != 18 && distortionType != 24)
         return sample;
 
     switch (juce::jlimit(0, distortionTypeCount - 1, distortionType))
@@ -153,6 +153,7 @@ float CrusherAudioProcessor::processDistortionType(
         case 21: return vocalProcessor.process(sample, amount, channel);
         case 22: return cascadeProcessor.process(sample, amount, channel);
         case 23: return samplerProcessor.process(sample, amount, channel);
+        case 24: return noiseProcessor.process(sample, amount, channel);
         default: break;
     }
 
@@ -169,6 +170,7 @@ void CrusherAudioProcessor::resetDistortionState() noexcept
     vocalProcessor.reset();
     cascadeProcessor.reset();
     samplerProcessor.reset();
+    noiseProcessor.reset();
     lightningProcessor.reset();
     ampLowpassState.fill(0.0f);
     ampPreviousInput.fill(0.0f);
