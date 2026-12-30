@@ -215,7 +215,7 @@ Crusher stores portable data in `Crusher_Data` beside the installed VST3. The fo
 
 #### File compatibility
 
-Crusher accepts schemas 3 and 4 with valid product identity and known choices. Missing parameters, including older parameter entries with no value attribute, use factory defaults; finite values are retained or clamped, obsolete parameters ignored. Missing waveform metadata defaults to Sine without replacing steps.
+Crusher accepts schemas 3 and 4 with valid product identity and known choices. Older or schema-less states restore recognised parameter values; unverified sequencer target assignments default to None rather than guessing the old catalogue. Missing parameters, missing or blank value attributes and missing or blank waveform metadata use factory defaults. Finite values are retained or clamped; obsolete parameters are ignored. Saved steps are retained.
 
 Legacy duplicate targets retain the first bank/slot; current-schema conflicts, malformed values and unsupported files are rejected. Loading never modifies files; saving writes the current format.
 
@@ -225,7 +225,7 @@ Existing `.crusherseq` files retain their step values and gates. If gateAttack/g
 
 ### Interface controls
 
-MIX displays -100% dry, 0% equal blend and 100% wet without changing stored values. Hold Shift for fine knob, EQ and target-depth adjustment. Discrete choices retain their minimum step.
+MIX displays -100% dry, 0% equal blend and 100% wet without changing stored values. Hold Shift for fine knob, EQ and target-depth adjustment. Bipolar knobs have a centre detent at their actual zero/neutral value during drag and scrolling; other knobs have no detents or endpoint snapping. Discrete choices retain their minimum step.
 
 Mapped controls display engineering units (Hz/kHz, ms, Q, bits, multipliers or algorithm names). Codec/Lo-Fi RATE follows host sample rate; relative controls such as DRIVE, DAMAGE and Pixelated RATE retain percentages. Typed values accept the displayed units, including `kHz`.
 
@@ -275,7 +275,7 @@ All instances share the complete active theme. Loading or editing a theme update
 ### Technical details
 
 - Project/output: `Crusher`, VST3 binary `Crusher.vst3`
-- Version: `1.53.1`; manufacturer `sl23`; plugin code `cru1`; bundle ID `com.sl23.crusher`
+- Version: `1.53.3`; manufacturer `sl23`; plugin code `cru1`; bundle ID `com.sl23.crusher`
 - State root: `CrusherParameters`, schema version **4**
 - Presets: `.crusherpreset`; sequences: `.crusherseq` (`CrusherSequence` state root)
 - Portable data: **`Crusher_Data`** beside the installed VST3 when needed; the build does not create this directory.

@@ -2226,9 +2226,7 @@ public:
         moveSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 56, 14);
         peakSlider.setScrollWheelEnabled(true);
         moveSlider.setScrollWheelEnabled(true);
-        peakSlider.setCentreDetent(0.0, 0.03);
         peakSlider.setDoubleClickReturnValue(true, 0.0);
-        moveSlider.setCentreDetent(0.0, 0.03);
         rateAttachment = makeSliderAttachment(crusher::sequencer::bankId("sequencerRate", bankIndex), rateSlider);
         startAttachment = makeSliderAttachment(crusher::sequencer::bankId("sequencerStart", bankIndex), startSlider);
         endAttachment = makeSliderAttachment(crusher::sequencer::bankId("sequencerEnd", bankIndex), endSlider);
@@ -2712,12 +2710,14 @@ private:
     }
 
     std::unique_ptr<SliderAttachment> makeSliderAttachment(
-        const juce::String& id, juce::Slider& slider)
+        const juce::String& id, DetentedSlider& slider)
     {
         if (processor.isMidiLearnTarget(id))
             slider.getProperties().set("midiLearnId", id);
-        return std::make_unique<SliderAttachment>(processor.parameters,
-                                                   id, slider);
+        auto attachment = std::make_unique<SliderAttachment>(processor.parameters,
+                                                              id, slider);
+        slider.configureBipolarDetent();
+        return attachment;
     }
 
     void configureSavedReset(DetentedSlider& slider, juce::String id)
@@ -4540,8 +4540,8 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
     noiseDynamicsDial = addDial("noiseDynamics", "DYN", "Noise dynamics: compress or expand the noise envelope; centre is neutral.");
     noiseToneDial = addDial("noiseTone", "TONE", "Noise tone: tilt the noise from dark to bright; centre is neutral.");
     noiseWidthDial = addDial("noiseWidth", "WIDTH", "Noise width: spread only the generated noise from mono to stereo.");
-    noiseDynamicsDial->slider.setCentreDetent(50.0, 0.6);
-    noiseToneDial->slider.setCentreDetent(50.0, 0.6);
+    noiseDynamicsDial->slider.setCentreDetent(50.0);
+    noiseToneDial->slider.setCentreDetent(50.0);
     loFiRateDial = addDial("loFiRate", "RATE", "Lo-Fi: capture-rate reduction, from host rate to 180 Hz. Right-click for PRE/POST anti-alias settings.");
     loFiBitsDial = addDial("loFiBits", "BITS", "Lo-Fi: continuous 1-bit through 16-bit quantisation.");
     loFiClipDial = addDial("loFiClip", "CLIP", "Lo-Fi: increase hard-clipping intensity before downsampling.");
@@ -4625,12 +4625,11 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
         "Model-specific DIST amount for the selected original distortion type.");
     distOutputDial = addDial("distOutput", "OUTPUT",
         "Shared distortion wet level, -12 to +12 dB before EQ post and compressor. 0 dB is original.");
-    distOutputDial->slider.setCentreDetent(0.0, 0.6);
     distOutputDial->slider.setDoubleClickReturnValue(true, 0.0);
     mixDial = addDial(
         "mix", "MIX",
         "Blend the dry signal with the selected distortion, filter and compressor.");
-    mixDial->slider.setCentreDetent(50.0, 2.0);
+    mixDial->slider.setCentreDetent(50.0);
     mixDial->slider.setDoubleClickReturnValue(true, 50.0);
     mixDial->slider.textFromValueFunction = [](double value)
     {
@@ -4643,7 +4642,6 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
     outputDial = addDial(
         "output", "OUT",
         "Adjust the final output level. The 0 dB position has a tactile detent.");
-    outputDial->slider.setCentreDetent(0.0, 0.6);
     outputDial->slider.setDoubleClickReturnValue(true, 0.0);
     themeDial = addDial(
         "", "THEME",
@@ -4699,7 +4697,7 @@ CrusherAudioProcessorEditor::CrusherAudioProcessorEditor(CrusherAudioProcessor& 
     browserMixDial->slider.setTextBoxStyle(
         juce::Slider::NoTextBox, false, 0, 0);
     browserMixDial->slider.getProperties().set("afterglowTopBarKnob", true);
-    browserMixDial->slider.setCentreDetent(50.0, 2.0);
+    browserMixDial->slider.setCentreDetent(50.0);
     browserMixDial->slider.setDoubleClickReturnValue(true, 50.0);
     browserMixDial->slider.textFromValueFunction = [](double value)
     {
@@ -5562,8 +5560,11 @@ CrusherAudioProcessorEditor::Dial* CrusherAudioProcessorEditor::addDial(
         }
     }
     if (attachToParameter)
+    {
         dial->attachment = std::make_unique<SliderAttachment>(
             processor.parameters, id, dial->slider);
+        dial->slider.configureBipolarDetent();
+    }
     if (attachToParameter)
         pointer->slider.onSavedStateReset = [this, pointer]
         {

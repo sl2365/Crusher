@@ -418,6 +418,7 @@ private:
     crusher::sequencer::GateRouteEnvelopes sequencerGateEnvelopes;
     std::array<juce::RangedAudioParameter*, crusher::sequencer::targets.size()>
         sequencerTargetParameters {};
+    std::array<int, crusher::sequencer::targets.size()> sequencerSelectorChoiceCounts {};
     mutable std::array<std::atomic<float>, crusher::sequencer::targets.size()>
         sequencerAnimatedNormalised {};
 

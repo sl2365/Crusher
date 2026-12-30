@@ -1,5 +1,17 @@
 # Crusher Changelog
 
+## v1.53.3 — Consistent bipolar centre detents (2026-12-30)
+
+- Port the Template v0.1.85 shared centre detent behaviour to all attached rotary controls with signed ranges and the encoded neutral positions of main/browser MIX and Noise DYN/TONE. Centre-origin arcs follow the actual zero position, including asymmetric ranges.
+- Normal drags catch the centre within 1.5% of normalised travel or across zero; Shift-drag and wheel catch crossings without trapping departure from centre. No unipolar or endpoint detents; keep native legal increments and discrete choices. Retain Crusher context menus, typed edits, preset/Init resets, MIDI, automation and all parameter ranges and values.
+- Standalone C++17/UBSan interaction tests with stand-in JUCE interfaces passed 309 detent comparisons plus both wheel directions, Shift-drag, endpoint departure, resets, typed values and context menu tests. Windows JUCE compilation and PHI interaction remain unverified.
+
+## v1.53.2 — Template v0.1.85 sequencer and preset compatibility (2026-12-30)
+
+- Share the exact Template v0.1.85 compatible-state loader: missing or blank parameter values and waveform metadata use immutable factory defaults; older/schema-less files restore stable parameters and reset unverified sequencer assignments. Schemas 3 and 4 retain their verified target choices. Save complete schema 4 without changing files on load.
+- Port the shared mirrored switch/radio selector policy, caching choice counts at parameter binding. Evaluate the shaped sequence magnitude before individual target Depth: binary targets follow ±50% crossings at target Depth of 50% or above, lower target Depth keeps the saved state; radio selectors choose a legal state then blend and snap. Crusher currently has rotary destinations only; preserve their continuous behaviour and all 168 target IDs. Newly assigned targets start at 100% Depth; moves preserve Depth, Phase and enabled state.
+- Standalone C++17/UBSan tests passed 906,750 exact Template comparisons across the three polarities, shaped Depth/Offset, target Depth, switch/radio choices and continuous parity with v1.53.1. Preset completion, older/blank values, invalid input, save-state round trip and target ownership tests passed using stand-in JUCE interfaces. Windows JUCE build and DAW testing remain outstanding.
+
 ## v1.53.1 — Preset compatibility fix (2026-12-27)
 
 - Restore compatibility with older presets and DAW states containing parameter IDs without value attributes. Treat these entries like absent parameters and fill them from the immutable factory defaults, including new Noise and sequencer controls. Preserve valid stored values, model indices and target assignments; explicitly malformed values and conflicting entries are still rejected.
