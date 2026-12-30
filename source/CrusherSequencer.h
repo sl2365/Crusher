@@ -75,7 +75,7 @@ struct TargetInfo
     TargetResponse response = TargetResponse::automatic;
 };
 
-inline constexpr std::array<TargetInfo, 168> targets
+inline constexpr std::array<TargetInfo, 174> targets
 {{
     { "distOutput", "Dist Output" },
     { "mix", "Dry / Wet" },
@@ -245,7 +245,13 @@ inline constexpr std::array<TargetInfo, 168> targets
     { "noiseRelease", "Noise Release" },
     { "noiseDynamics", "Noise Dynamics" },
     { "noiseTone", "Noise Tone" },
-    { "noiseWidth", "Noise Width" }
+    { "noiseWidth", "Noise Width" },
+    { "distortionEnabled", "Distortion On" },
+    { "filterEnabled", "Filter On" },
+    { "compEnabled", "Comp On" },
+    { "eqEnabled", "EQ On" },
+    { "envEnabled", "Env On" },
+    { "bypass", "Bypass" }
 }};
 
 inline constexpr int distOutputTargetChoice = 1;
@@ -412,7 +418,13 @@ inline constexpr int noiseReleaseTargetChoice = 165;
 inline constexpr int noiseDynamicsTargetChoice = 166;
 inline constexpr int noiseToneTargetChoice = 167;
 inline constexpr int noiseWidthTargetChoice = 168;
-static_assert(noiseWidthTargetChoice == static_cast<int>(targets.size()));
+inline constexpr int distortionEnabledTargetChoice = 169;
+inline constexpr int filterEnabledTargetChoice = 170;
+inline constexpr int compEnabledTargetChoice = 171;
+inline constexpr int eqEnabledTargetChoice = 172;
+inline constexpr int envEnabledTargetChoice = 173;
+inline constexpr int bypassTargetChoice = 174;
+static_assert(bypassTargetChoice == static_cast<int>(targets.size()));
 // ENV has its own historic catalogue (1..149). Append only Noise, so new
 // SEQ bank and Gate target IDs remain independent and existing ENV values
 // do not change meaning.

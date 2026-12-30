@@ -1940,7 +1940,7 @@ float CrusherAudioProcessor::envelopeModulatedValue(
 {
     if (targetChoice <= 0
         || targetChoice > static_cast<int>(sequencerTargetParameters.size())
-        || load(raw.envEnabled) < 0.5f
+        || ! effectiveEnvelopeEnabled.load(std::memory_order_relaxed)
         || ! isEnvelopeChoiceAssigned(targetChoice))
         return baseValue;
     auto* parameter = sequencerTargetParameters[static_cast<size_t>(targetChoice - 1)];
@@ -1975,7 +1975,13 @@ float CrusherAudioProcessor::applySequencerFrames(int targetChoice, float baseVa
     if (!assigned) { animated.store(-1.0f, std::memory_order_relaxed); return baseValue; }
     const float base = juce::jlimit(0.0f, 1.0f, parameter->convertTo0to1(baseValue));
     const int selectorChoiceCount = sequencerSelectorChoiceCounts[static_cast<size_t>(targetChoice - 1)];
-    const float value = crusher::sequencer::combineModulation(base, frames, targetChoice, selectorChoiceCount);
+    // The top-bar LED represents Power, not the inverse host Bypass flag.
+    // Sequence the visible Power state just like every other ON/OFF LED,
+    // then translate back to the actual Bypass value for DSP and animation.
+    const bool invertedPower = targetChoice == crusher::sequencer::bypassTargetChoice;
+    const float responseBase = invertedPower ? 1.0f - base : base;
+    const float response = crusher::sequencer::combineModulation(responseBase, frames, targetChoice, selectorChoiceCount);
+    const float value = invertedPower ? 1.0f - response : response;
     const float actual = parameter->convertFrom0to1(value);
     animated.store(selectorChoiceCount > 0 ? parameter->convertTo0to1(actual) : value, std::memory_order_relaxed);
     return actual;
@@ -1985,7 +1991,7 @@ std::optional<float> CrusherAudioProcessor::getSequencerAnimatedNormalised(const
     const int choice = crusher::sequencer::targetChoiceForParameter(parameterId);
     if (choice <= 0 || choice > static_cast<int>(sequencerAnimatedNormalised.size())
         || !((load(masterSequencerEnabled) >= 0.5f && isSequencerTargetAssigned(choice))
-             || (load(raw.envEnabled) >= 0.5f && isEnvelopeChoiceAssigned(choice)))) return std::nullopt;
+             || (effectiveEnvelopeEnabled.load(std::memory_order_relaxed) && isEnvelopeChoiceAssigned(choice)))) return std::nullopt;
     const float value = sequencerAnimatedNormalised[static_cast<size_t>(choice - 1)].load(std::memory_order_relaxed);
     if (!std::isfinite(value) || value < 0.0f) return std::nullopt;
     return juce::jlimit(0.0f, 1.0f, value);
@@ -2041,6 +2047,7 @@ void CrusherAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     envelopeFollowerLevel = 0.0f;
     envelopeFollowerModulation = 0.0f;
     envelopeFollowerDepth = 0.0f;
+    effectiveEnvelopeEnabled.store(false, std::memory_order_relaxed);
     envelopeMeter.store(0.0f, std::memory_order_relaxed);
     humpCompressor.setSampleRate(currentSampleRate);
     for (auto* ramp : { &mechRamp, &tubeRamp, &filterCutoffRamp,
@@ -2215,6 +2222,7 @@ void CrusherAudioProcessor::releaseResources()
     envelopeFollowerLevel = 0.0f;
     envelopeFollowerModulation = 0.0f;
     envelopeFollowerDepth = 0.0f;
+    effectiveEnvelopeEnabled.store(false, std::memory_order_relaxed);
     envelopeMeter.store(0.0f, std::memory_order_relaxed);
     humpCompressor.reset();
     ampSimulator.reset();
@@ -2269,46 +2277,10 @@ void CrusherAudioProcessor::processBlock(
         humpFilter.reset();
         alternativeFilter.reset();
         envelopeFollowerLevel = 0.0f;
-        humpCompressor.reset();
-    }
-
-    // Follow the raw incoming audio (pre-distortion), independent of model.
-    // Parameters use per-block control-rate modulation as the sequencer does.
-    // Disabled or unassigned: no per-sample detector work at all.
-    const bool followerOn = load(raw.envEnabled) >= 0.5f
-        && getEnvelopeAssignmentCount() != 0;
-    if (followerOn)
-    {
-        const float attackMs = juce::jlimit(1.0f, 200.0f, load(raw.envAttack));
-        const float releaseMs = juce::jlimit(20.0f, 1500.0f, load(raw.envRelease));
-        const float attackCoeff = std::exp(-1000.0f
-            / (attackMs * static_cast<float>(currentSampleRate)));
-        const float releaseCoeff = std::exp(-1000.0f
-            / (releaseMs * static_cast<float>(currentSampleRate)));
-        const auto* left = buffer.getReadPointer(0);
-        const auto* right = activeChannels > 1 ? buffer.getReadPointer(1) : left;
-        for (int i = 0; i < sampleCount; ++i)
-        {
-            const float magnitude = juce::jmax(std::abs(left[i]), std::abs(right[i]));
-            const float level = std::isfinite(magnitude) ? magnitude : 0.0f;
-            const float coeff = level > envelopeFollowerLevel ? attackCoeff : releaseCoeff;
-            envelopeFollowerLevel = coeff * envelopeFollowerLevel
-                + (1.0f - coeff) * juce::jmin(16.0f, level);
-        }
-        const float sensitivityGain = juce::Decibels::decibelsToGain(
-            juce::jlimit(-24.0f, 24.0f, load(raw.envSensitivity)));
-        envelopeFollowerModulation = juce::jlimit(0.0f, 1.0f,
-            envelopeFollowerLevel * sensitivityGain);
-        envelopeFollowerDepth = juce::jlimit(-1.0f, 1.0f,
-            load(raw.envDepth) * 0.01f);
-        envelopeMeter.store(envelopeFollowerModulation, std::memory_order_relaxed);
-    }
-    else
-    {
-        envelopeFollowerLevel = 0.0f;
         envelopeFollowerModulation = 0.0f;
         envelopeFollowerDepth = 0.0f;
-        envelopeMeter.store(0.0f, std::memory_order_relaxed);
+        effectiveEnvelopeEnabled.store(false, std::memory_order_relaxed);
+        humpCompressor.reset();
     }
 
     using namespace crusher::sequencer;
@@ -2322,6 +2294,58 @@ void CrusherAudioProcessor::processBlock(
     // Even if a host writes a structural choice directly, only one owner may modulate.
     const auto targetLayout = masterEnabled ? sequencerTargetLayout() : TargetLayout {};
     const auto owners = targetLayout.owners();
+    // Follow the raw incoming audio (pre-distortion), independent of model.
+    // Parameters use per-block control-rate modulation as the sequencer does.
+    // Disabled or unassigned: no per-sample detector work at all.
+    const auto updateEnvelopeFollower = [&](bool enabled)
+    {
+        effectiveEnvelopeEnabled.store(enabled, std::memory_order_relaxed);
+        const bool followerOn = enabled && getEnvelopeAssignmentCount() != 0;
+        if (followerOn)
+        {
+            const float attackMs = juce::jlimit(1.0f, 200.0f, load(raw.envAttack));
+            const float releaseMs = juce::jlimit(20.0f, 1500.0f, load(raw.envRelease));
+            const float attackCoeff = std::exp(-1000.0f
+                / (attackMs * static_cast<float>(currentSampleRate)));
+            const float releaseCoeff = std::exp(-1000.0f
+                / (releaseMs * static_cast<float>(currentSampleRate)));
+            const auto* left = buffer.getReadPointer(0);
+            const auto* right = activeChannels > 1 ? buffer.getReadPointer(1) : left;
+            for (int i = 0; i < sampleCount; ++i)
+            {
+                const float magnitude = juce::jmax(std::abs(left[i]), std::abs(right[i]));
+                const float level = std::isfinite(magnitude) ? magnitude : 0.0f;
+                const float coeff = level > envelopeFollowerLevel ? attackCoeff : releaseCoeff;
+                envelopeFollowerLevel = coeff * envelopeFollowerLevel
+                    + (1.0f - coeff) * juce::jmin(16.0f, level);
+            }
+            const float sensitivityGain = juce::Decibels::decibelsToGain(
+                juce::jlimit(-24.0f, 24.0f, load(raw.envSensitivity)));
+            envelopeFollowerModulation = juce::jlimit(0.0f, 1.0f,
+                envelopeFollowerLevel * sensitivityGain);
+            envelopeFollowerDepth = juce::jlimit(-1.0f, 1.0f,
+                load(raw.envDepth) * 0.01f);
+            envelopeMeter.store(envelopeFollowerModulation, std::memory_order_relaxed);
+        }
+        else
+        {
+            envelopeFollowerLevel = 0.0f;
+            envelopeFollowerModulation = 0.0f;
+            envelopeFollowerDepth = 0.0f;
+            envelopeMeter.store(0.0f, std::memory_order_relaxed);
+        }
+    };
+    // ENV can modulate sequencer shape/timing. When its own switch is a
+    // sequencer target, evaluate that switch from the current frame first;
+    // feedback into bank controls uses the preceding block's follower value.
+    // The unassigned path retains the original detector ordering.
+    const auto envOwner = owners[static_cast<size_t>(envEnabledTargetChoice)];
+    const bool envSequenced = envOwner.assigned()
+        && load(bankPointers(envOwner.bank).sequencerEnabled) >= 0.5f
+        && load(bankPointers(envOwner.bank).sequencerTargetEnabled[static_cast<size_t>(envOwner.slot)]) >= 0.5f;
+    if (!envSequenced)
+        updateEnvelopeFollower(load(raw.envEnabled) >= 0.5f);
+
     auto priorFrames = previousFrames;
     for (int bank = 0; bank < bankCount; ++bank)
         if (!masterEnabled || load(bankPointers(bank).sequencerEnabled) < 0.5f) priorFrames[static_cast<size_t>(bank)] = {};
@@ -2517,10 +2541,13 @@ void CrusherAudioProcessor::processBlock(
         for (const auto& frame : frames) assigned = assigned || frame[target].assigned;
         if (!assigned) sequencerAnimatedNormalised[target - 1].store(-1.0f, std::memory_order_relaxed);
     }
+    const bool envelopeOn = applySequencerFrames(envEnabledTargetChoice, load(raw.envEnabled), frames) >= 0.5f;
+    if (envSequenced)
+        updateEnvelopeFollower(envelopeOn);
     const auto sequenced = [this, &frames](int target, const std::atomic<float>* parameter)
     { return envelopeModulatedValue(target, applySequencerFrames(target, load(parameter), frames)); };
-    distortionEnabledValue.setTargetValue(
-        load(raw.distortionEnabled) >= 0.5f ? 1.0f : 0.0f);
+    const bool distortionOn = sequenced(distortionEnabledTargetChoice, raw.distortionEnabled) >= 0.5f;
+    distortionEnabledValue.setTargetValue(distortionOn ? 1.0f : 0.0f);
     driveValue.setTargetValue(juce::jlimit(
         0.0f, 1.0f, sequenced(crusher::sequencer::driveTargetChoice,
             raw.drive) * 0.01f));
@@ -2531,7 +2558,7 @@ void CrusherAudioProcessor::processBlock(
         sequenced(crusher::sequencer::distOutputTargetChoice, raw.distOutput)));
     outputGainValue.setTargetValue(juce::Decibels::decibelsToGain(
         sequenced(crusher::sequencer::outputTargetChoice, raw.output)));
-    bypassValue.setTargetValue(load(raw.bypass) >= 0.5f ? 1.0f : 0.0f);
+    bypassValue.setTargetValue(sequenced(bypassTargetChoice, raw.bypass) >= 0.5f ? 1.0f : 0.0f);
     mechRamp.setTarget(juce::jlimit(0.0f, 1.0f, sequenced(
         crusher::sequencer::mechTargetChoice, raw.mech) * 0.01f));
     tubeRamp.setTarget(juce::jlimit(0.0f, 1.0f, sequenced(
@@ -2546,8 +2573,8 @@ void CrusherAudioProcessor::processBlock(
         crusher::sequencer::compAmountTargetChoice,
         raw.compAmount) * 0.01f) * hump::Compressor::kMaxAmount);
     humpCompressor.setPhatMode(load(raw.compPhat) >= 0.5f);
-    const bool filterOn = load(raw.filterEnabled) >= 0.5f;
-    const bool compOn = load(raw.compEnabled) >= 0.5f;
+    const bool filterOn = sequenced(filterEnabledTargetChoice, raw.filterEnabled) >= 0.5f;
+    const bool compOn = sequenced(compEnabledTargetChoice, raw.compEnabled) >= 0.5f;
     // Dispatch only the selected algorithm; during a short type-change
     // crossfade process the outgoing model too, never all 22 engines.
     const int selectedDistortion = juce::jlimit(
@@ -2563,7 +2590,7 @@ void CrusherAudioProcessor::processBlock(
     }
     const bool transitioningModels = previousDistortionType != currentDistortionType
         && distortionTypeCrossfade.isSmoothing();
-    const bool distortionMayRun = load(raw.distortionEnabled) >= 0.5f
+    const bool distortionMayRun = distortionOn
         || distortionEnabledValue.isSmoothing();
     const bool ampInUse = distortionMayRun && (currentDistortionType == 6
         || (transitioningModels && previousDistortionType == 6));
@@ -3080,7 +3107,7 @@ void CrusherAudioProcessor::processBlock(
     updateAsymControl(asymToneValue, juce::jlimit(0.0f, 1.0f,
         sequenced(crusher::sequencer::asymToneTargetChoice, raw.asymTone) * 0.01f));
     graphicEQEnabledValue.setTargetValue(
-        load(raw.eqEnabled) >= 0.5f ? 1.0f : 0.0f);
+        sequenced(eqEnabledTargetChoice, raw.eqEnabled) >= 0.5f ? 1.0f : 0.0f);
     const bool monoDistInput = load(raw.distMode) >= 0.5f;
     const int eqMode = juce::jlimit(0, 2, juce::roundToInt(load(raw.eqMode)));
     std::array<crusher::eq::Band, crusher::eq::bandCount> eqBands {};

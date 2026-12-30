@@ -3845,7 +3845,8 @@ void CrusherAudioProcessorEditor::LookAndFeel::drawToggleButton(
     const bool hasPowerLed = static_cast<bool>(
         button.getProperties().getWithDefault("hasPowerLed", false));
     const bool radioLed = static_cast<bool>(button.getProperties().getWithDefault("radioLed", false));
-    const bool active = button.getToggleState();
+    const bool active = static_cast<bool>(button.getProperties().getWithDefault(
+        "animatedToggleState", button.getToggleState()));
     // Use the visual state for icon colours without disabling Gate editing.
     const bool dimmed = sequencerDimmed(button);
     const bool enabled = button.isEnabled() && ! dimmed;
@@ -5374,6 +5375,30 @@ bool CrusherAudioProcessorEditor::keyPressed(const juce::KeyPress& key)
     return juce::AudioProcessorEditor::keyPressed(key);
 }
 
+void CrusherAudioProcessorEditor::mouseDrag(const juce::MouseEvent& event)
+{
+    // The existing editor listener observes child controls. Start the same
+    // target-list drag as a parameter heading, without changing a normal click.
+    if (!event.mods.isLeftButtonDown() || event.getDistanceFromDragStart() < 4
+        || !sequencerOpen || isDragAndDropActive()
+        || (midiLearnOverlay != nullptr && midiLearnOverlay->isVisible()))
+        return;
+
+    const auto* source = event.eventComponent;
+    juce::String parameterId;
+    if (source == &distortionOnButton) parameterId = "distortionEnabled";
+    else if (source == &filterOnButton) parameterId = "filterEnabled";
+    else if (source == &compressorOnButton) parameterId = "compEnabled";
+    else if (source == &eqOnButton) parameterId = "eqEnabled";
+    else if (source == &envOnButton) parameterId = "envEnabled";
+    else if (source == &bypassButton) parameterId = "bypass";
+    if (crusher::sequencer::targetChoiceForParameter(parameterId) <= 0)
+        return;
+
+    startDragging(juce::var(juce::String(sequencerTargetDragPrefix) + parameterId),
+                  event.eventComponent);
+}
+
 void CrusherAudioProcessorEditor::mouseDown(const juce::MouseEvent& event)
 {
     if (event.eventComponent == &logoHitTarget && event.mods.isLeftButtonDown())
@@ -6312,6 +6337,40 @@ void CrusherAudioProcessorEditor::updateAnimatedParameterDisplays()
             dial->slider.repaint();
         }
     }
+
+    const auto liveValue = [this, animate](const juce::String& id) -> std::optional<float>
+    {
+        return animate ? processor.getSequencerAnimatedNormalised(id) : std::nullopt;
+    };
+    const auto paintOnly = [](juce::Component& component, const juce::Identifier& key,
+                             const juce::var& value)
+    {
+        auto& animationProperties = component.getProperties();
+        if (value.isVoid())
+        {
+            if (!animationProperties.contains(key)) return;
+            animationProperties.remove(key);
+        }
+        else
+        {
+            if (animationProperties.contains(key) && animationProperties[key] == value) return;
+            animationProperties.set(key, value);
+        }
+        component.repaint();
+    };
+    const auto showToggle = [&paintOnly](juce::ToggleButton& button,
+                                       std::optional<float> value, bool inverted = false)
+    {
+        paintOnly(button, "animatedToggleState", value.has_value()
+            ? juce::var((*value >= 0.5f) != inverted) : juce::var());
+    };
+    // The top-bar power LED has the inverse meaning of the Bypass parameter.
+    showToggle(bypassButton, liveValue("bypass"), true);
+    showToggle(distortionOnButton, liveValue("distortionEnabled"));
+    showToggle(filterOnButton, liveValue("filterEnabled"));
+    showToggle(compressorOnButton, liveValue("compEnabled"));
+    showToggle(eqOnButton, liveValue("eqEnabled"));
+    showToggle(envOnButton, liveValue("envEnabled"));
 }
 
 void CrusherAudioProcessorEditor::randomiseEffectParameters()

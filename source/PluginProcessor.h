@@ -426,6 +426,7 @@ private:
     float envelopeFollowerLevel = 0.0f;
     float envelopeFollowerModulation = 0.0f;
     float envelopeFollowerDepth = 0.0f;
+    std::atomic<bool> effectiveEnvelopeEnabled { false };
     std::atomic<float> envelopeMeter { 0.0f };
     // The original Hump Crusher DSP units, retained as independent stages.
     crusher::amp::AmpSim ampSimulator;

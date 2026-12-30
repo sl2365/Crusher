@@ -171,7 +171,7 @@ Crusher provides three independent modulation banks and one shared Gate.
 
 1. Open SEQ and select a bank. Enable its LED and the master LED.
 2. Draw a pattern or choose a waveform.
-3. Drag a parameter label into a target slot.
+3. Drag a parameter label or effect power LED into a target slot.
 4. Set target Depth and Phase, then adjust timing and direction.
 5. Enable another bank for independent movement if needed.
 
@@ -185,6 +185,7 @@ Crusher provides three independent modulation banks and one shared Gate.
 
   Modulation runs at host-block rate; the last note-on sets the phase, while Gate uses sample positions. Older normalized direction automation may require remapping because the menu now has six choices.
 - Drag the name of a contextual control, the shared distortion OUTPUT label, or an existing supported parameter label to a target slot. The shared STEREO/MONO choice is host-automatable but is not a sequencer target.
+- **Switch targets:** Drag the Distortion, Filter, Compressor, EQ or ENV ON/OFF LED, or the global Power/Bypass LED, directly into TARGETS. ANIM shows the effective sequenced state without changing the saved value. At target Depth of 50% or above the switch activates when the shaped sequence magnitude reaches 50%, in all three polarity modes; below 50% target Depth retains the saved state. For the global Bypass target, sequence magnitude below 50% turns Power off (bypassed), and 50% or above turns Power on (processing). The saved host Bypass parameter retains its original inverse meaning. The Envelope Follower must have its own assignments to affect the sound; when ENV itself is sequenced, feedback into sequencer timing/shape uses the previous block.
 - **EQ sequencer assignment:** Right-click any of the seven coloured EQ points. Select **Set Seq Target Gain** to modulate the point's **gain (up/down, dB)**, or **Set Seq Target Freq** to modulate its **frequency (left/right, Hz)**. Both directions can be assigned independently to the currently edited bank and use the same exclusive-target Add/Keep/Move workflow, including the normal Depth and Phase dials.
 
   If all 16 slots in that bank are occupied, free a slot in the sequencer first. The other right-click options still change the point's filter shape.
@@ -221,7 +222,7 @@ Legacy duplicate targets retain the first bank/slot; current-schema conflicts, m
 
 Zoom and MIDI Learn remain instance-only; themes are separate. Newer DSP, Gate and target ownership may sound different from older builds. Host automation is not migrated.
 
-Existing `.crusherseq` files retain their step values and gates. If gateAttack/gateRelease attributes are absent, current times are retained. Target choice indices 1–163 are retained; Noise controls use choices 164–168. The separate ENV catalogue preserves choices 1–149 and appends the five Noise controls at 150–154.
+Existing `.crusherseq` files retain their step values and gates. If gateAttack/gateRelease attributes are absent, current times are retained. Target choice indices 1–168 are retained; the six switch targets use choices 169–174. The separate ENV catalogue preserves choices 1–149 and appends the five Noise controls at 150–154.
 
 ### Interface controls
 
@@ -275,7 +276,7 @@ All instances share the complete active theme. Loading or editing a theme update
 ### Technical details
 
 - Project/output: `Crusher`, VST3 binary `Crusher.vst3`
-- Version: `1.53.3`; manufacturer `sl23`; plugin code `cru1`; bundle ID `com.sl23.crusher`
+- Version: `1.53.5`; manufacturer `sl23`; plugin code `cru1`; bundle ID `com.sl23.crusher`
 - State root: `CrusherParameters`, schema version **4**
 - Presets: `.crusherpreset`; sequences: `.crusherseq` (`CrusherSequence` state root)
 - Portable data: **`Crusher_Data`** beside the installed VST3 when needed; the build does not create this directory.

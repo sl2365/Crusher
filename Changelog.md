@@ -1,5 +1,18 @@
 # Crusher Changelog
 
+## v1.53.5 — Bypass sequencer polarity (2026-12-30)
+
+- Make the sequenced top-bar Bypass/Power button follow the same visible on/off polarity as the effect power LEDs. At sufficient target depth, sequence magnitudes of 50% or above engage processing and light Power; lower magnitudes bypass processing. All three sequencer polarity modes follow the same rule.
+- Invert only the sequencer response for the internal Bypass parameter, preserving its stored value, manual operation, automation, MIDI Learn, target ID and inactive or low-depth fallback.
+- Standalone C++17/UBSan tests passed 72,540 effective DSP and LED polarity checks across all six switch targets and all three modes, including saved-state fallback. Windows JUCE build and PHI tests remain outstanding.
+
+## v1.53.4 — Draggable effect power and bypass sequencer targets (2026-12-30)
+
+- Add Distortion On, Filter On, Comp On, EQ On, Env On and Bypass as sequencer destinations 169–174. Drag their existing LEDs directly into TARGETS or select from the target list; preserve existing IDs, exclusive ownership, three polarity modes, Depth and Phase.
+- Match Expanse v1.85.8 paint-only ANIM behaviour; show effective switch state without overwriting saved or automated values. The top Power LED is inverse of Bypass. Preserve existing manual click, MIDI Learn and hit areas.
+- Route all switches to actual processing; retain existing fade and switch behaviour. ENV uses the current sequenced value before modulating destinations, with previous-block feedback into sequencer shape/timing only when ENV is sequenced. The independent ENV target catalogue is unchanged.
+- Standalone C++17/UBSan tests passed 72,540 threshold, depth and fallback cases across all six targets and banks, stable IDs, ownership and ENV mapping. Shared preset completion tests and static DSP/GUI wiring checks passed. Windows build, host drag/animation and listening tests remain outstanding.
+
 ## v1.53.3 — Consistent bipolar centre detents (2026-12-30)
 
 - Port the Template v0.1.85 shared centre detent behaviour to all attached rotary controls with signed ranges and the encoded neutral positions of main/browser MIX and Noise DYN/TONE. Centre-origin arcs follow the actual zero position, including asymmetric ranges.
