@@ -196,10 +196,12 @@ float onePoleCoefficient(float cutoffHz, double sampleRate) noexcept
 CrusherAudioProcessor::CrusherAudioProcessor()
     : AudioProcessor(BusesProperties()
           .withInput("Input", juce::AudioChannelSet::stereo(), true)
+          .withInput("Sidechain", juce::AudioChannelSet::stereo(), false)
           .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       parameters(*this, nullptr, "CrusherParameters", createParameterLayout())
 {
     bindParameterPointers();
+    for (auto& point:envHistory) point.store(0,std::memory_order_relaxed);
     for (auto& value : sequencerAnimatedNormalised)
         value.store(-1.0f, std::memory_order_relaxed);
     parameters.state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
@@ -440,7 +442,7 @@ void CrusherAudioProcessor::timerCallback()
 }
 bool CrusherAudioProcessor::isMidiLearnTarget(const juce::String& id) const
 {
-    if (crusher::sequencer::isTargetAssignmentId(id)) return false;
+    if (crusher::sequencer::isTargetAssignmentId(id) || (id.startsWith("envTarget") && id.substring(9).containsOnly("0123456789"))) return false;
     return crusher::sequencer::baseId(id) == "sequencerWaveform" || crusher::sequencer::baseId(id) == "sequencerUserSequence"
         || isSequencerNudge(id) || parameters.getParameter(id) != nullptr;
 }
@@ -535,7 +537,7 @@ bool CrusherAudioProcessor::selectUserSequence(const juce::File& file, bool forc
 
 void CrusherAudioProcessor::dispatchMidiValue(const juce::String& id, int value)
 {
-    if (crusher::sequencer::isTargetAssignmentId(id)) return;
+    if (!isMidiLearnTarget(id)) return;
     const int bank = crusher::sequencer::bankForId(id);
     const auto base = crusher::sequencer::baseId(id);
     if (base == "sequencerWaveform") { selectWaveform(dca::interfaceState::ccIndex(value, 14), false, bank); return; }
@@ -548,7 +550,10 @@ void CrusherAudioProcessor::dispatchMidiValue(const juce::String& id, int value)
     }
     if (auto* p = parameters.getParameter(id))
     {
-        const auto snapped = p->convertTo0to1(p->convertFrom0to1(static_cast<float>(value) / 127.0f));
+        const std::array<int,5> directions {0,1,2,4,5};
+        const auto snapped = base=="sequencerDirection"
+            ? p->convertTo0to1(static_cast<float>(directions[static_cast<size_t>(dca::interfaceState::ccIndex(value,5))]))
+            : p->convertTo0to1(p->convertFrom0to1(static_cast<float>(value) / 127.0f));
         if (p->getValue() != snapped) p->setValueNotifyingHost(snapped);
     }
 }
@@ -694,15 +699,58 @@ juce::Result CrusherAudioProcessor::savePresetToFile(
 juce::Result CrusherAudioProcessor::completeCompatibleState(juce::ValueTree& state, bool hostState)
 {
     using namespace crusher::sequencer;
-    return dca::presetState::complete(state, factoryParameterState, parameters,
+    const int incomingSchema = static_cast<int>(state.getProperty("schemaVersion", 0));
+    auto result = dca::presetState::complete(state, factoryParameterState, parameters,
         stateSchemaVersion, bankCount, targetSlotCount, static_cast<int>(Waveform::sine),
         [](int schema)
         {
             if (schema == stateSchemaVersion) return static_cast<int>(targets.size());
-            if (schema >= 3 && schema < stateSchemaVersion) return 149;
+            if (schema == 4) return 174;
+            if (schema == 3) return 149;
             return -1;
         },
         isTargetAssignmentId, targetParameterId, juce::Identifier("editorZoomPercent"), hostState);
+    if (result.failed()) return result;
+    // Old ENV choices are stable. Preserve them (including old timing
+    // destinations); collapse legacy duplicate assignments without losing sound.
+    std::array<bool, envelopeTargetCount + 1> envOwned {};
+    for (int slot=0; slot<envelopeSlotCount; ++slot)
+        for (int i=0; i<state.getNumChildren(); ++i)
+        {
+            auto field = state.getChild(i);
+            if (field.getProperty("id").toString() != envTargetId(slot)) continue;
+            double value = 0;
+            if (!dca::presetState::number(field.getProperty("value"),value)
+                || value < 0 || value > envelopeTargetCount || std::floor(value) != value)
+                return juce::Result::fail("Invalid envelope target choice.");
+            const int choice = static_cast<int>(value);
+            if (choice != 0 && envOwned[static_cast<size_t>(choice)])
+            {
+                if (incomingSchema >= stateSchemaVersion)
+                    return juce::Result::fail("Duplicate envelope target assignment.");
+                field.setProperty("value",0,nullptr);
+            }
+            envOwned[static_cast<size_t>(choice)] = true;
+        }
+    // Legacy choice 3 stays reserved for old host automation. In saved states
+    // migrate it to Forward + Played so the visible Direction list has no Played.
+    for (int bank=0; bank<bankCount; ++bank)
+    {
+        juce::ValueTree dir, mode;
+        for (int i=0; i<state.getNumChildren(); ++i)
+        {
+            auto child=state.getChild(i);
+            const auto id=child.getProperty("id").toString();
+            if(id==bankId("sequencerDirection",bank)) dir=child;
+            if(id==bankId("sequencerDirectionMode",bank)) mode=child;
+        }
+        if(dir.isValid() && mode.isValid() && static_cast<int>(dir.getProperty("value"))==3)
+        {
+            dir.setProperty("value",0,nullptr);
+            if(static_cast<int>(mode.getProperty("value"))==0) mode.setProperty("value",3,nullptr);
+        }
+    }
+    return result;
 }
 
 juce::Result CrusherAudioProcessor::loadPresetFromFile(
@@ -1225,25 +1273,26 @@ CrusherAudioProcessor::createParameterLayout()
     layout.push_back(std::make_unique<APC>(
         juce::ParameterID(ParameterIds::filterShape, 1), "Filter Shape",
         juce::StringArray { "Low-pass", "Band-pass", "High-pass" }, 0));
-    // The global envelope is off by default, preserving all old sounds.
-    layout.push_back(std::make_unique<APB>(
-        juce::ParameterID(ParameterIds::envEnabled, 1), "Envelope Enabled", false));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID(ParameterIds::envSensitivity, 1), "Envelope Sensitivity",
-        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 6.0f,
-        juce::AudioParameterFloatAttributes().withLabel("dB")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID(ParameterIds::envAttack, 1), "Envelope Attack",
-        juce::NormalisableRange<float>(1.0f, 200.0f, 0.1f, 0.4f), 15.0f,
-        juce::AudioParameterFloatAttributes().withLabel("ms")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID(ParameterIds::envRelease, 1), "Envelope Release",
-        juce::NormalisableRange<float>(20.0f, 1500.0f, 0.1f, 0.4f), 250.0f,
-        juce::AudioParameterFloatAttributes().withLabel("ms")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID(ParameterIds::envDepth, 1), "Envelope Depth",
-        juce::NormalisableRange<float>(-100.0f, 100.0f, 0.1f), 65.0f,
-        percentageAttributes));
+    // Envelope follower is independent of the three sequencer banks and Gate.
+    const auto envFloat = [&](const char* id, const char* name, float lo, float hi, float interval, float def,
+                              const char* unit, int decimals, bool skew)
+    {
+        auto range = juce::NormalisableRange<float>(lo, hi, interval);
+        if (skew) range.setSkewForCentre(std::sqrt(lo * hi));
+        const juce::String suffix(unit);
+        auto attrs = juce::AudioParameterFloatAttributes().withLabel(suffix)
+            .withStringFromValueFunction([suffix, decimals](float v, int) { return juce::String(v, v==0.0f?0:decimals) + suffix; })
+            .withValueFromStringFunction([](const juce::String& text) { return text.getFloatValue(); });
+        layout.push_back(std::make_unique<APF>(juce::ParameterID(id, 1), name, range, def, attrs));
+    };
+    envFloat("envSensitivity", "Envelope Sensitivity", -24, 24, 0.1f, 0, " dB", 1, false);
+    envFloat("envAttack", "Envelope Attack", 1, 500, 0.1f, 10, " ms", 1, true);
+    envFloat("envRelease", "Envelope Release", 1, 2000, 0.1f, 80, " ms", 1, true);
+    envFloat("envHP", "Envelope Detection HP", 20, 20000, 1, 20, " Hz", 0, true);
+    envFloat("envLP", "Envelope Detection LP", 20, 20000, 1, 20000, " Hz", 0, true);
+    envFloat("envDepth", "Envelope Depth", -100, 100, 0.1f, 100, "%", 1, false);
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("envEnabled", 1), "Envelope On", false));
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("envExternal", 1), "Envelope External", false));
     layout.push_back(std::make_unique<APB>(
         juce::ParameterID(ParameterIds::compEnabled, 1), "Compressor On", false));
     layout.push_back(std::make_unique<APF>(
@@ -1295,8 +1344,11 @@ CrusherAudioProcessor::createParameterLayout()
             bankName + " Range Link", false));
         layout.push_back(std::make_unique<APC>(
             juce::ParameterID(crusher::sequencer::bankId("sequencerDirection", bank), 1), bankName + " Direction",
-            juce::StringArray { "Forward", "Bounce", "Reverse", "Played", "Random", "Once" },
+            juce::StringArray { "Forward", "Bounce", "Reverse", "Played (Legacy)", "Random", "Once" },
             0));
+        layout.push_back(std::make_unique<APC>(
+            juce::ParameterID(crusher::sequencer::bankId("sequencerDirectionMode", bank), 1), bankName + " Direction Mode",
+            juce::StringArray { "Normal", "Env Played", "Env Step", "Played", "Step" }, 0));
         layout.push_back(std::make_unique<APB>(
             juce::ParameterID(crusher::sequencer::bankId("sequencerBipolar", bank), 1), bankName + " Bipolar", false));
         layout.push_back(std::make_unique<APB>(
@@ -1379,7 +1431,7 @@ CrusherAudioProcessor::createParameterLayout()
     for (const auto* id : { "sequencerGateAttack", "sequencerGateRelease" })
         layout.push_back(std::make_unique<APF>(juce::ParameterID(id, 1),
             juce::String(id) == "sequencerGateAttack" ? "Gate Attack" : "Gate Release",
-            juce::NormalisableRange<float>(1.0f, 100.0f, 0.1f), 2.0f, gateTimeAttributes));
+            juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 2.0f, gateTimeAttributes));
 
     // Retain the existing ENV destination catalogue independently of the SEQ banks.
     juce::StringArray envelopeTargetNames { "None" };
@@ -1388,10 +1440,21 @@ CrusherAudioProcessor::createParameterLayout()
         const auto target = crusher::sequencer::targetForEnvelopeChoice(i);
         envelopeTargetNames.add(crusher::sequencer::targets[static_cast<size_t>(target - 1)].displayName);
     }
-    for (int slot = 0; slot < envelopeSlotCount; ++slot)
-        layout.push_back(std::make_unique<APC>(
-            juce::ParameterID("envTarget" + juce::String(slot + 1), 1),
-            "Envelope Target " + juce::String(slot + 1), envelopeTargetNames, 0));
+    for (int slot = 0; slot < crusher::envelope::slotCount; ++slot)
+    {
+        using namespace crusher::sequencer;
+        layout.push_back(std::make_unique<APC>(juce::ParameterID(envTargetId(slot), 1),
+            "Envelope Target " + juce::String(slot+1), envelopeTargetNames, 0,
+            juce::AudioParameterChoiceAttributes().withAutomatable(false)));
+        layout.push_back(std::make_unique<APB>(juce::ParameterID(envTargetEnabledId(slot), 1),
+            "Envelope Target " + juce::String(slot+1) + " Enabled", true));
+        layout.push_back(std::make_unique<APF>(juce::ParameterID(envTargetDepthId(slot), 1),
+            "Envelope Target " + juce::String(slot+1) + " Depth",
+            juce::NormalisableRange<float>(0, 1, 0.0005f), 1.0f,
+            juce::AudioParameterFloatAttributes()
+                .withStringFromValueFunction([](float v, int) { return juce::String(v*200.0f-100.0f, v==0.5f?0:1)+"%"; })
+                .withValueFromStringFunction([](const juce::String& v) { return (v.getFloatValue()+100.0f)/200.0f; })));
+    }
 
     // Codec: an original model with five independent, host-automatable controls.
     // The new type is appended to preserve all existing numeric type IDs.
@@ -1627,9 +1690,14 @@ void CrusherAudioProcessor::bindParameterPointers()
     raw.envAttack = bind(ParameterIds::envAttack);
     raw.envRelease = bind(ParameterIds::envRelease);
     raw.envDepth = bind(ParameterIds::envDepth);
-    for (int slot = 0; slot < envelopeSlotCount; ++slot)
-        raw.envTargets[static_cast<size_t>(slot)] = bind(
-            "envTarget" + juce::String(slot + 1));
+    const std::array<const char*, 8> envIds { "envSensitivity","envAttack","envRelease","envHP","envLP","envDepth","envEnabled","envExternal" };
+    for (size_t i=0;i<envIds.size();++i) envControls[i]=bind(envIds[i]);
+    for(int slot=0;slot<envelopeSlotCount;++slot)
+    {
+        raw.envTargets[static_cast<size_t>(slot)]=bind(crusher::sequencer::envTargetId(slot));
+        envDepths[static_cast<size_t>(slot)]=bind(crusher::sequencer::envTargetDepthId(slot));
+        envEnabledSlots[static_cast<size_t>(slot)]=bind(crusher::sequencer::envTargetEnabledId(slot));
+    }
     raw.compEnabled = bind(ParameterIds::compEnabled);
     raw.compAmount = bind(ParameterIds::compAmount);
     raw.compPhat = bind(ParameterIds::compPhat);
@@ -1646,6 +1714,7 @@ void CrusherAudioProcessor::bindParameterPointers()
         bankRaw.sequencerStart = bind(crusher::sequencer::bankId("sequencerStart", bank));
         bankRaw.sequencerEnd = bind(crusher::sequencer::bankId("sequencerEnd", bank));
         bankRaw.sequencerDirection = bind(crusher::sequencer::bankId("sequencerDirection", bank));
+        bankRaw.sequencerDirectionMode = bind(crusher::sequencer::bankId("sequencerDirectionMode", bank));
         bankRaw.sequencerBipolar = bind(crusher::sequencer::bankId("sequencerBipolar", bank));
         bankRaw.sequencerUnipolarNegative = bind(crusher::sequencer::bankId("sequencerUnipolarNegative", bank));
         bankRaw.sequencerAttack = bind(crusher::sequencer::bankId("sequencerAttack", bank));
@@ -1749,7 +1818,25 @@ bool CrusherAudioProcessor::validateSequencerTargetState(const juce::ValueTree& 
             }
             if (matches != 1) return false;
         }
-    return layout.valid();
+    if (!layout.valid()) return false;
+    std::array<bool, envelopeTargetCount + 1> envOwned {};
+    for (int slot=0; slot<envelopeSlotCount; ++slot)
+    {
+        int matches=0;
+        for (int i=0; i<state.getNumChildren(); ++i)
+        {
+            const auto field=state.getChild(i);
+            if (field.getProperty("id").toString()!=envTargetId(slot)) continue;
+            double value=0;
+            if (++matches != 1 || !dca::presetState::number(field.getProperty("value"), value)
+                || value<0 || value>envelopeTargetCount || std::floor(value)!=value) return false;
+            const int choice=static_cast<int>(value);
+            if (choice!=0 && envOwned[static_cast<size_t>(choice)]) return false;
+            envOwned[static_cast<size_t>(choice)]=true;
+        }
+        if (matches != 1) return false;
+    }
+    return true;
 }
 
 int CrusherAudioProcessor::assignedSequencerBank(int targetChoice) const noexcept
@@ -1879,30 +1966,47 @@ int CrusherAudioProcessor::getEnvelopeAssignmentCount() const noexcept
     return count;
 }
 
-bool CrusherAudioProcessor::assignEnvelopeTarget(const juce::String& parameterId)
+bool CrusherAudioProcessor::assignEnvelopeTarget(const juce::String& id)
 {
-    const int targetChoice = crusher::sequencer::targetChoiceForParameter(parameterId);
-    const int choice = crusher::sequencer::envelopeChoiceForTarget(targetChoice);
-    if (choice <= 0) return false;
-    if (isEnvelopeChoiceAssigned(targetChoice)) return true;
-    for (int slot = 0; slot < envelopeSlotCount; ++slot)
-        if (juce::roundToInt(load(raw.envTargets[static_cast<size_t>(slot)])) == 0)
+    const int choice=crusher::sequencer::targetChoiceForParameter(id);
+    return isEnvelopeChoiceAssigned(choice) || addEnvelopeTarget(choice);
+}
+
+bool CrusherAudioProcessor::addEnvelopeTarget(int choice)
+{
+    using namespace crusher::sequencer;
+    const juce::ScopedLock lock(midiStateLock);
+    if (!isEnvelopeDestination(choice) || isEnvelopeTargetAssigned(choice)) return false;
+    for (int slot=0;slot<crusher::envelope::slotCount;++slot)
+        if (load(raw.envTargets[static_cast<size_t>(slot)])==0)
         {
-            auto* parameter = parameters.getParameter("envTarget" + juce::String(slot + 1));
-            if (parameter == nullptr) return false;
-            parameter->beginChangeGesture();
-            parameter->setValueNotifyingHost(parameter->convertTo0to1(
-                static_cast<float>(choice)));
-            parameter->endChangeGesture();
-            if (auto* enabled = parameters.getParameter("envEnabled"))
-            {
-                enabled->beginChangeGesture();
-                enabled->setValueNotifyingHost(enabled->convertTo0to1(1.0f));
-                enabled->endChangeGesture();
-            }
+            setSequencerTargetValue(envTargetDepthId(slot),1);
+            setSequencerTargetValue(envTargetEnabledId(slot),1);
+            setSequencerTargetValue(envTargetId(slot),static_cast<float>(envelopeChoiceForTarget(choice)));
+            updateHostDisplay(juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
             return true;
         }
     return false;
+}
+
+void CrusherAudioProcessor::removeEnvelopeTarget(int slot)
+{
+    if (slot<0 || slot>=crusher::envelope::slotCount) return;
+    {
+        const juce::ScopedLock lock(midiStateLock);
+        setSequencerTargetValue(crusher::sequencer::envTargetId(slot),0);
+    }
+    updateHostDisplay(juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
+}
+
+std::array<std::uint32_t, crusher::envelope::historySize> CrusherAudioProcessor::envelopeDisplay() const noexcept
+{
+    std::array<std::uint32_t, crusher::envelope::historySize> result {};
+    if (!isEnvelopeEffective()) return result;
+    auto write=envHistoryWrite.load(std::memory_order_acquire);
+    for (size_t i=0;i<result.size();++i)
+        result[i]=envHistory[(write+i)%result.size()].load(std::memory_order_relaxed);
+    return result;
 }
 
 bool CrusherAudioProcessor::clearEnvelopeTarget(const juce::String& parameterId)
@@ -1910,15 +2014,10 @@ bool CrusherAudioProcessor::clearEnvelopeTarget(const juce::String& parameterId)
     const int choice = crusher::sequencer::envelopeChoiceForTarget(
         crusher::sequencer::targetChoiceForParameter(parameterId));
     if (choice <= 0) return false;
-    for (int slot = 0; slot < envelopeSlotCount; ++slot)
+    for (int slot=0; slot<envelopeSlotCount; ++slot)
         if (juce::roundToInt(load(raw.envTargets[static_cast<size_t>(slot)])) == choice)
         {
-            if (auto* target = parameters.getParameter("envTarget" + juce::String(slot + 1)))
-            {
-                target->beginChangeGesture();
-                target->setValueNotifyingHost(target->convertTo0to1(0.0f));
-                target->endChangeGesture();
-            }
+            removeEnvelopeTarget(slot);
             return true;
         }
     return false;
@@ -1926,53 +2025,22 @@ bool CrusherAudioProcessor::clearEnvelopeTarget(const juce::String& parameterId)
 
 void CrusherAudioProcessor::clearAllEnvelopeTargets()
 {
-    for (int slot = 0; slot < envelopeSlotCount; ++slot)
-        if (auto* target = parameters.getParameter("envTarget" + juce::String(slot + 1)))
-        {
-            target->beginChangeGesture();
-            target->setValueNotifyingHost(target->convertTo0to1(0.0f));
-            target->endChangeGesture();
-        }
-}
-
-float CrusherAudioProcessor::envelopeModulatedValue(
-    int targetChoice, float baseValue) const noexcept
-{
-    if (targetChoice <= 0
-        || targetChoice > static_cast<int>(sequencerTargetParameters.size())
-        || ! effectiveEnvelopeEnabled.load(std::memory_order_relaxed)
-        || ! isEnvelopeChoiceAssigned(targetChoice))
-        return baseValue;
-    auto* parameter = sequencerTargetParameters[static_cast<size_t>(targetChoice - 1)];
-    if (parameter == nullptr) return baseValue;
-    const float normal = juce::jlimit(0.0f, 1.0f,
-        parameter->convertTo0to1(baseValue));
-    const float shift = envelopeFollowerModulation * envelopeFollowerDepth;
-    // Store the unmodulated/sequenced value too. Otherwise, when input audio
-    // falls silent the graph/knob could freeze at its last ENV peak.
-    if (shift == 0.0f)
-    {
-        sequencerAnimatedNormalised[static_cast<size_t>(targetChoice - 1)].store(
-            normal, std::memory_order_relaxed);
-        return baseValue;
-    }
-    const float altered = juce::jlimit(0.0f, 1.0f,
-        normal + (shift >= 0.0f ? shift * (1.0f - normal) : shift * normal));
-    sequencerAnimatedNormalised[static_cast<size_t>(targetChoice - 1)].store(
-        altered, std::memory_order_relaxed);
-    return parameter->convertFrom0to1(altered);
+    for (int slot=0; slot<envelopeSlotCount; ++slot)
+        if (load(raw.envTargets[static_cast<size_t>(slot)]) != 0)
+            removeEnvelopeTarget(slot);
 }
 
 float CrusherAudioProcessor::applySequencerFrames(int targetChoice, float baseValue,
-    const std::array<crusher::sequencer::ModulationFrame, crusher::sequencer::bankCount>& frames) const noexcept
+    const std::array<crusher::sequencer::ModulationFrame, crusher::sequencer::bankCount>& frames, bool includeEnvelope, bool includeSequencer) const noexcept
 {
     if (targetChoice <= 0 || targetChoice > static_cast<int>(sequencerTargetParameters.size())) return baseValue;
     auto* parameter = sequencerTargetParameters[static_cast<size_t>(targetChoice - 1)];
     if (parameter == nullptr) return baseValue;
     bool assigned = false;
-    for (const auto& frame : frames) assigned = assigned || frame[static_cast<size_t>(targetChoice)].assigned;
+    if (includeSequencer) for (const auto& frame : frames) assigned = assigned || frame[static_cast<size_t>(targetChoice)].assigned;
     auto& animated = sequencerAnimatedNormalised[static_cast<size_t>(targetChoice - 1)];
-    if (!assigned) { animated.store(-1.0f, std::memory_order_relaxed); return baseValue; }
+    const float envAmount = includeEnvelope ? envAmounts[static_cast<size_t>(targetChoice)] : 0.0f;
+    if (!assigned && envAmount == 0.0f) { animated.store(-1.0f, std::memory_order_relaxed); return baseValue; }
     const float base = juce::jlimit(0.0f, 1.0f, parameter->convertTo0to1(baseValue));
     const int selectorChoiceCount = sequencerSelectorChoiceCounts[static_cast<size_t>(targetChoice - 1)];
     // The top-bar LED represents Power, not the inverse host Bypass flag.
@@ -1980,8 +2048,18 @@ float CrusherAudioProcessor::applySequencerFrames(int targetChoice, float baseVa
     // then translate back to the actual Bypass value for DSP and animation.
     const bool invertedPower = targetChoice == crusher::sequencer::bypassTargetChoice;
     const float responseBase = invertedPower ? 1.0f - base : base;
-    const float response = crusher::sequencer::combineModulation(responseBase, frames, targetChoice, selectorChoiceCount);
-    const float value = invertedPower ? 1.0f - response : response;
+    const float response = assigned ? crusher::sequencer::combineModulation(responseBase, frames, targetChoice, selectorChoiceCount) : responseBase;
+    float value = invertedPower ? 1.0f - response : response;
+    if (envAmount != 0.0f)
+    {
+        if (selectorChoiceCount == 0)
+            value = crusher::envelope::modulate(value, envBlockLevel, envAmount);
+        else if (std::abs(envAmount) >= 0.5f)
+        {
+            const bool on = (envBlockLevel >= 0.5f) == (envAmount > 0.0f);
+            value = (on != invertedPower) ? 1.0f : 0.0f;
+        }
+    }
     const float actual = parameter->convertFrom0to1(value);
     animated.store(selectorChoiceCount > 0 ? parameter->convertTo0to1(actual) : value, std::memory_order_relaxed);
     return actual;
@@ -1991,7 +2069,10 @@ std::optional<float> CrusherAudioProcessor::getSequencerAnimatedNormalised(const
     const int choice = crusher::sequencer::targetChoiceForParameter(parameterId);
     if (choice <= 0 || choice > static_cast<int>(sequencerAnimatedNormalised.size())
         || !((load(masterSequencerEnabled) >= 0.5f && isSequencerTargetAssigned(choice))
-             || (effectiveEnvelopeEnabled.load(std::memory_order_relaxed) && isEnvelopeChoiceAssigned(choice)))) return std::nullopt;
+             || (isEnvelopeEffective() && isEnvelopeChoiceAssigned(choice)))
+        || lastCallbackWasBypassed.load(std::memory_order_relaxed)) return std::nullopt;
+    const auto stamp = lastProcessBlockMs.load(std::memory_order_relaxed);
+    if (stamp == 0 || juce::Time::getMillisecondCounter() - stamp > 250u) return std::nullopt;
     const float value = sequencerAnimatedNormalised[static_cast<size_t>(choice - 1)].load(std::memory_order_relaxed);
     if (!std::isfinite(value) || value < 0.0f) return std::nullopt;
     return juce::jlimit(0.0f, 1.0f, value);
@@ -2002,9 +2083,27 @@ bool CrusherAudioProcessor::isBusesLayoutSupported(
 {
     const auto input = layouts.getMainInputChannelSet();
     const auto output = layouts.getMainOutputChannelSet();
+    const auto sidechain=layouts.getChannelSet(true,1);
     return input == output
-        && (output == juce::AudioChannelSet::mono()
-            || output == juce::AudioChannelSet::stereo());
+        && (output == juce::AudioChannelSet::mono() || output == juce::AudioChannelSet::stereo())
+        && (sidechain.isDisabled() || sidechain == juce::AudioChannelSet::mono() || sidechain == juce::AudioChannelSet::stereo());
+}
+
+void CrusherAudioProcessor::resetEnvelopeState() noexcept
+{
+    envDetector.reset();
+    envTriggerEdges.reset();
+    envCoefficientSettings.fill(-1000.0f);
+    envAmounts.fill(0);
+    envBlockLevel=0;
+    envelopeMeter.store(0,std::memory_order_relaxed);
+    envWasActive=false;
+    effectiveEnvelopeEnabled.store(false,std::memory_order_relaxed);
+    envExternalSelected.store(load(envControls[7])>=0.5f,std::memory_order_relaxed);
+    envHistoryCounter=0;
+    envDetectedPeak=0;
+    for(auto& cell:envHistory) cell.store(0,std::memory_order_relaxed);
+    envHistoryWrite.store(0,std::memory_order_release);
 }
 
 void CrusherAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
@@ -2044,11 +2143,7 @@ void CrusherAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     humpFilter.setSampleRate(currentSampleRate);
     alternativeFilter.prepare(currentSampleRate);
     previousFilterShape = 0;
-    envelopeFollowerLevel = 0.0f;
-    envelopeFollowerModulation = 0.0f;
-    envelopeFollowerDepth = 0.0f;
-    effectiveEnvelopeEnabled.store(false, std::memory_order_relaxed);
-    envelopeMeter.store(0.0f, std::memory_order_relaxed);
+    resetEnvelopeState();
     humpCompressor.setSampleRate(currentSampleRate);
     for (auto* ramp : { &mechRamp, &tubeRamp, &filterCutoffRamp,
                         &filterResonanceRamp, &compAmountRamp })
@@ -2209,6 +2304,8 @@ void CrusherAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     resetSmoother(graphicEQEnabledValue,
         load(raw.eqEnabled) >= 0.5f ? 1.0f : 0.0f);
     bankClocks = {};
+    midiPhrases.reset();
+    envTriggerEdges.reset();
     previousFrames = {};
     sequencerDisplaySteps.store(0, std::memory_order_relaxed);
     sequencerGateEnvelopes.reset();
@@ -2219,11 +2316,7 @@ void CrusherAudioProcessor::releaseResources()
     resetDistortionState();
     humpFilter.reset();
     alternativeFilter.reset();
-    envelopeFollowerLevel = 0.0f;
-    envelopeFollowerModulation = 0.0f;
-    envelopeFollowerDepth = 0.0f;
-    effectiveEnvelopeEnabled.store(false, std::memory_order_relaxed);
-    envelopeMeter.store(0.0f, std::memory_order_relaxed);
+    resetEnvelopeState();
     humpCompressor.reset();
     ampSimulator.reset();
     asymProcessor.reset();
@@ -2252,19 +2345,27 @@ float CrusherAudioProcessor::sanitiseSample(float sample, float limit) noexcept
 void CrusherAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     captureMidiCC(midi);
-    juce::AudioProcessor::processBlockBypassed(buffer, midi);
+    midiPhrases.reset(); envTriggerEdges.reset(); bankClocks = {};
+    sequencerDisplaySteps.store(0, std::memory_order_relaxed);
+    lastProcessBlockMs.store(juce::Time::getMillisecondCounter(),std::memory_order_relaxed);
+    lastCallbackWasBypassed.store(true,std::memory_order_relaxed);
+    if(envWasActive) resetEnvelopeState();
+    juce::ignoreUnused(buffer);
 }
 
 void CrusherAudioProcessor::processBlock(
     juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     captureMidiCC(midi);
+    lastProcessBlockMs.store(juce::Time::getMillisecondCounter(),std::memory_order_relaxed);
+    lastCallbackWasBypassed.store(false,std::memory_order_relaxed);
     juce::ScopedNoDenormals noDenormals;
     const int sampleCount = buffer.getNumSamples();
-    const int hostChannels = buffer.getNumChannels();
+    auto mainOutput = getBusBuffer(buffer, false, 0);
+    const int hostChannels = mainOutput.getNumChannels();
     const int activeChannels = juce::jmin(channelCount, hostChannels);
     for (int channel = activeChannels; channel < hostChannels; ++channel)
-        buffer.clear(channel, 0, sampleCount);
+        mainOutput.clear(channel, 0, sampleCount);
     if (sampleCount <= 0 || activeChannels <= 0)
         return;
     if (pendingProcessingReset.exchange(false, std::memory_order_acq_rel))
@@ -2276,76 +2377,50 @@ void CrusherAudioProcessor::processBlock(
         resetDistortionState();
         humpFilter.reset();
         alternativeFilter.reset();
-        envelopeFollowerLevel = 0.0f;
-        envelopeFollowerModulation = 0.0f;
-        envelopeFollowerDepth = 0.0f;
-        effectiveEnvelopeEnabled.store(false, std::memory_order_relaxed);
+        resetEnvelopeState();
         humpCompressor.reset();
+        bankClocks = {}; midiPhrases.reset(); envTriggerEdges.reset();
     }
 
     using namespace crusher::sequencer;
+    using dca::sequencerTrigger::Mode;
+    using dca::sequencerTrigger::isStep;
+    using dca::sequencerTrigger::isPlayed;
+    using dca::sequencerTrigger::usesEnvelope;
+    const bool midiInitiallyHeld = midiPhrases.held>0;
+    int midiRises=0, lastPhraseOffset=0, lastNoteOffset=-1, lastReleaseOffset=sampleCount;
+    for (const auto metadata : midi)
+    {
+        const auto message=metadata.getMessage();
+        const int offset=juce::jlimit(0,sampleCount-1,metadata.samplePosition);
+        if(message.isNoteOn())
+        {
+            lastNoteOffset=offset;
+            if(midiPhrases.noteOn(message.getChannel(),message.getNoteNumber()))
+            { ++midiRises; lastPhraseOffset=offset; lastReleaseOffset=sampleCount; }
+        }
+        else if(message.isNoteOff() || message.isAllNotesOff() || message.isAllSoundOff())
+        {
+            const bool wasHeld=midiPhrases.held>0;
+            if(message.isNoteOff()) midiPhrases.noteOff(message.getChannel(),message.getNoteNumber());
+            else midiPhrases.allOff(message.getChannel());
+            if(wasHeld && midiPhrases.held==0) lastReleaseOffset=offset;
+        }
+    }
+    // Detector runs after current sequencer frames: consume the previous
+    // callback's complete envelope-edge summary to avoid a modulation cycle.
+    const int envRises=envTriggerEdges.rises;
+    const bool envelopeHigh=envTriggerEdges.high;
     const bool masterEnabled = load(masterSequencerEnabled) >= 0.5f;
     const int gateMode = juce::jlimit(
         0, 3, juce::roundToInt(load(raw.sequencerGateMode)));
     const bool gateEnabled = gateMode != 3;
-    struct GateClock { bool enabled = false, once = false, running = false; double phase = 0.0, increment = 0.0; int length = 32, first = 0, last = 31; Direction direction = Direction::loop; } gateClock;
+    struct GateClock { bool enabled=false, once=false, running=false, stepped=false; double phase=0.0, increment=0.0, stepBase=0.0; int length=32, first=0, last=31, from=0, until=0; Direction direction=Direction::loop; } gateClock;
     std::array<int, bankCount> displaySteps { -1, -1, -1 };
     // Snapshot all slot choices once per block, including disabled banks/targets.
     // Even if a host writes a structural choice directly, only one owner may modulate.
     const auto targetLayout = masterEnabled ? sequencerTargetLayout() : TargetLayout {};
     const auto owners = targetLayout.owners();
-    // Follow the raw incoming audio (pre-distortion), independent of model.
-    // Parameters use per-block control-rate modulation as the sequencer does.
-    // Disabled or unassigned: no per-sample detector work at all.
-    const auto updateEnvelopeFollower = [&](bool enabled)
-    {
-        effectiveEnvelopeEnabled.store(enabled, std::memory_order_relaxed);
-        const bool followerOn = enabled && getEnvelopeAssignmentCount() != 0;
-        if (followerOn)
-        {
-            const float attackMs = juce::jlimit(1.0f, 200.0f, load(raw.envAttack));
-            const float releaseMs = juce::jlimit(20.0f, 1500.0f, load(raw.envRelease));
-            const float attackCoeff = std::exp(-1000.0f
-                / (attackMs * static_cast<float>(currentSampleRate)));
-            const float releaseCoeff = std::exp(-1000.0f
-                / (releaseMs * static_cast<float>(currentSampleRate)));
-            const auto* left = buffer.getReadPointer(0);
-            const auto* right = activeChannels > 1 ? buffer.getReadPointer(1) : left;
-            for (int i = 0; i < sampleCount; ++i)
-            {
-                const float magnitude = juce::jmax(std::abs(left[i]), std::abs(right[i]));
-                const float level = std::isfinite(magnitude) ? magnitude : 0.0f;
-                const float coeff = level > envelopeFollowerLevel ? attackCoeff : releaseCoeff;
-                envelopeFollowerLevel = coeff * envelopeFollowerLevel
-                    + (1.0f - coeff) * juce::jmin(16.0f, level);
-            }
-            const float sensitivityGain = juce::Decibels::decibelsToGain(
-                juce::jlimit(-24.0f, 24.0f, load(raw.envSensitivity)));
-            envelopeFollowerModulation = juce::jlimit(0.0f, 1.0f,
-                envelopeFollowerLevel * sensitivityGain);
-            envelopeFollowerDepth = juce::jlimit(-1.0f, 1.0f,
-                load(raw.envDepth) * 0.01f);
-            envelopeMeter.store(envelopeFollowerModulation, std::memory_order_relaxed);
-        }
-        else
-        {
-            envelopeFollowerLevel = 0.0f;
-            envelopeFollowerModulation = 0.0f;
-            envelopeFollowerDepth = 0.0f;
-            envelopeMeter.store(0.0f, std::memory_order_relaxed);
-        }
-    };
-    // ENV can modulate sequencer shape/timing. When its own switch is a
-    // sequencer target, evaluate that switch from the current frame first;
-    // feedback into bank controls uses the preceding block's follower value.
-    // The unassigned path retains the original detector ordering.
-    const auto envOwner = owners[static_cast<size_t>(envEnabledTargetChoice)];
-    const bool envSequenced = envOwner.assigned()
-        && load(bankPointers(envOwner.bank).sequencerEnabled) >= 0.5f
-        && load(bankPointers(envOwner.bank).sequencerTargetEnabled[static_cast<size_t>(envOwner.slot)]) >= 0.5f;
-    if (!envSequenced)
-        updateEnvelopeFollower(load(raw.envEnabled) >= 0.5f);
-
     auto priorFrames = previousFrames;
     for (int bank = 0; bank < bankCount; ++bank)
         if (!masterEnabled || load(bankPointers(bank).sequencerEnabled) < 0.5f) priorFrames[static_cast<size_t>(bank)] = {};
@@ -2355,6 +2430,7 @@ void CrusherAudioProcessor::processBlock(
             if (priorFrames[static_cast<size_t>(bank)][choice].assigned && owners[choice].bank != bank)
                 priorFrames[static_cast<size_t>(bank)][choice] = {};
     std::array<ModulationFrame, bankCount> frames {};
+    std::array<bool, targets.size()+1> hardTargets {};
     for (int bank = 0; bank < bankCount; ++bank)
     {
         const auto& bankRaw = bankPointers(bank);
@@ -2364,74 +2440,57 @@ void CrusherAudioProcessor::processBlock(
         const bool clockEnabled = sequenceEnabled || (bank == 0 && gateEnabled);
         if (!clockEnabled)
         {
-            clock.heldNotes = 0; clock.onceRunning = false;
+            clock.suspend();
             continue;
         }
-        const bool hostSync = load(bankRaw.sequencerHostSync) >= 0.5f;
-        const auto direction = static_cast<crusher::sequencer::Direction>(
-            juce::jlimit(0, 5, static_cast<int>(std::lround(
-                load(bankRaw.sequencerDirection)))));
-
+        const bool hostSync=load(bankRaw.sequencerHostSync)>=0.5f;
+        auto direction=static_cast<Direction>(juce::jlimit(0,5,juce::roundToInt(load(bankRaw.sequencerDirection))));
+        auto mode=static_cast<Mode>(juce::jlimit(0,4,juce::roundToInt(load(bankRaw.sequencerDirectionMode))));
+        if(direction==Direction::played)
+        {
+            // Legacy host automation can still address the reserved old index.
+            direction=Direction::loop;
+            if(mode==Mode::normal) mode=Mode::played;
+        }
+        const bool changed=clock.select(mode,static_cast<int>(direction));
+        const bool onceMode=direction==Direction::once;
+        const bool stepMode=isStep(mode);
+        const bool playedMode=isPlayed(mode);
+        const bool envMode=usesEnvelope(mode);
         juce::Optional<juce::AudioPlayHead::PositionInfo> hostPosition;
-        if (clockEnabled && hostSync
-            && direction != crusher::sequencer::Direction::played)
-            if (auto* playhead = getPlayHead())
-                hostPosition = playhead->getPosition();
-        double bpm = 120.0;
-        if (hostPosition.hasValue())
-            if (const auto hostBpm = hostPosition->getBpm())
-                if (std::isfinite(*hostBpm) && *hostBpm > 0.0)
-                    bpm = juce::jlimit(10.0, 1000.0, *hostBpm);
-
-        const bool onceMode = direction == crusher::sequencer::Direction::once;
-        int onceTriggerOffset = 0;
-        bool phraseTriggered = false;
-        if (! onceMode)
-            clock.onceRunning = false;
-        if (clockEnabled && onceMode)
-        {
-            for (const auto metadata : midi)
-                if (metadata.getMessage().isNoteOn())
-                {
-                    phraseTriggered = true;
-                    onceTriggerOffset = juce::jlimit(0, sampleCount - 1, metadata.samplePosition);
-                }
-            if (phraseTriggered)
-            {
-                clock.onceRunning = true;
-            }
-        }
-        if (clockEnabled && direction == crusher::sequencer::Direction::played)
-        {
-            for (const auto metadata : midi)
-            {
-                const auto message = metadata.getMessage();
-                if (message.isNoteOn())
-                {
-                    if (clock.heldNotes == 0)
-                        phraseTriggered = true;
-                    ++clock.heldNotes;
-                }
-                else if (message.isNoteOff())
-                    clock.heldNotes = juce::jmax(0, clock.heldNotes - 1);
-                else if (message.isAllNotesOff() || message.isAllSoundOff())
-                    clock.heldNotes = 0;
-            }
-        }
-        else
-            clock.heldNotes = 0;
+        if(hostSync)
+            if(auto* playhead=getPlayHead()) hostPosition=playhead->getPosition();
+        double bpm=120.0;
+        if(hostPosition.hasValue())
+            if(const auto hostBpm=hostPosition->getBpm())
+                if(std::isfinite(*hostBpm) && *hostBpm>0.0) bpm=juce::jlimit(10.0,1000.0,*hostBpm);
+        const bool sourceHigh=envMode?envelopeHigh:midiPhrases.held>0;
+        const int rises=envMode?envRises:midiRises;
+        const int triggerOffset=envMode?0:lastPhraseOffset;
+        const bool phraseTriggered=playedMode && (rises>0 || (changed && sourceHigh));
+        const bool normalOnceTriggered=mode==Mode::normal && onceMode && lastNoteOffset>=0;
+        if(normalOnceTriggered || phraseTriggered) clock.onceRunning=true;
+        if(!onceMode) clock.onceRunning=false;
+        const auto previousTick=clock.stepTick;
+        const double previousElapsed=clock.stepElapsed;
+        if(stepMode) clock.advanceSteps(rises);
+        const bool playedDuring=sourceHigh || (!envMode && (midiInitiallyHeld || rises>0))
+            || (envMode && rises>0);
+        const bool clockRunning=stepMode ? clock.stepTick>=0
+            : playedMode ? playedDuring && (!onceMode || clock.onceRunning)
+            : !onceMode || clock.onceRunning;
+        clock.sourceHeld=sourceHigh;
 
         std::array<float, crusher::sequencer::stepCount> steps {};
         const bool bipolar = sequenceEnabled && load(bankRaw.sequencerBipolar) >= 0.5f;
         const bool unipolarNegative = sequenceEnabled && ! bipolar
             && load(bankRaw.sequencerUnipolarNegative) >= 0.5f;
-        const bool sequenceModulating = sequenceEnabled && (! onceMode || clock.onceRunning);
+        const bool sequenceModulating = sequenceEnabled && clockRunning;
         const auto modulatedPrevious = [this, bank, sequenceModulating, &priorFrames](int target, const std::atomic<float>* parameter)
         {
             const float base = load(parameter);
             const int choice = crusher::sequencer::bankControlChoice(target, bank);
-            const float value = sequenceModulating ? applySequencerFrames(choice, base, priorFrames) : base;
-            return envelopeModulatedValue(choice, value);
+            return applySequencerFrames(choice, base, priorFrames, true, sequenceModulating);
         };
         if (sequenceEnabled)
         {
@@ -2462,26 +2521,25 @@ void CrusherAudioProcessor::processBlock(
         const double beatsPerStep = crusher::sequencer::beatsForRate(rate);
         const double phaseIncrement = bpm / (
             60.0 * beatsPerStep * currentSampleRate);
-        if (phraseTriggered)
-            clock.freePhase = onceMode ? -static_cast<double>(onceTriggerOffset) * phaseIncrement : 0.0;
-        double clockPhaseAtBlockStart = clock.freePhase;
-        double sequencePhase = clock.freePhase
-            + 0.5 * static_cast<double>(sampleCount) * phaseIncrement;
-        if (clockEnabled && hostSync
-            && direction != crusher::sequencer::Direction::played && ! onceMode
-            && hostPosition.hasValue())
-            if (const auto ppq = hostPosition->getPpqPosition())
-                if (std::isfinite(*ppq))
-                {
-                    sequencePhase = *ppq / beatsPerStep;
-                    clockPhaseAtBlockStart = sequencePhase;
-                }
-        if (clockEnabled && (! onceMode || clock.onceRunning))
-            clock.freePhase += static_cast<double>(sampleCount) * phaseIncrement;
-        if (! onceMode && clock.freePhase > 1048576.0)
-            clock.freePhase = std::fmod(
-                clock.freePhase,
-                static_cast<double>(crusher::sequencer::stepCount * 8));
+        if(normalOnceTriggered || phraseTriggered)
+            clock.freePhase=-static_cast<double>(normalOnceTriggered?lastNoteOffset:triggerOffset)*phaseIncrement;
+        double clockPhaseAtBlockStart=clock.freePhase;
+        double sequencePhase=clock.freePhase+0.5*static_cast<double>(sampleCount)*phaseIncrement;
+        int activeFrom=0, activeUntil=sampleCount;
+        if(playedMode)
+        {
+            if(phraseTriggered) activeFrom=triggerOffset;
+            if(!envMode && !sourceHigh) activeUntil=lastReleaseOffset;
+            if(activeUntil>activeFrom)
+                sequencePhase=clock.freePhase+0.5*static_cast<double>(activeFrom+activeUntil)*phaseIncrement;
+        }
+        if(mode==Mode::normal && hostSync && !onceMode && hostPosition.hasValue())
+            if(const auto ppq=hostPosition->getPpqPosition())
+                if(std::isfinite(*ppq)){sequencePhase=*ppq/beatsPerStep; clockPhaseAtBlockStart=sequencePhase;}
+        if(clockRunning && !stepMode)
+            clock.freePhase+=static_cast<double>(playedMode?activeUntil:sampleCount)*phaseIncrement;
+        if(!onceMode && clock.freePhase>1048576.0)
+            clock.freePhase=std::fmod(clock.freePhase,static_cast<double>(stepCount*8));
 
         const int firstStep = juce::jlimit(
             1, crusher::sequencer::stepCount - 1,
@@ -2499,14 +2557,28 @@ void CrusherAudioProcessor::processBlock(
             crusher::sequencer::sequencerReleaseTargetChoice,
             bankRaw.sequencerRelease));
         const int onceLength = lastStep - firstStep + 1;
-        const bool onceBlockRunning = onceMode && clock.onceRunning;
-        const bool sequenceActive = sequenceEnabled && (! onceMode ||
-            (onceBlockRunning && crusher::sequencer::oncePhaseActive(sequencePhase, onceLength)));
-        if (onceBlockRunning && clock.freePhase >= onceLength)
-            clock.onceRunning = false;
-        float canonical = onceMode ? 0.5f : 1.0f;
-        if (sequenceActive)
-            canonical = crusher::sequencer::evaluate(steps, sequencePhase, firstStep, lastStep, direction, attack, release);
+        double stepBase=0.0;
+        if(stepMode && clock.stepTick>=0)
+        {
+            const int cycle=direction==Direction::bounce?2*(onceLength-1):direction==Direction::random?8*onceLength:onceLength;
+            clock.constrainStep(onceLength,cycle,onceMode);
+            const bool finishedOnce=onceMode && previousTick>=onceLength-1;
+            if(finishedOnce) clock.stepElapsed=previousElapsed;
+            stepBase=static_cast<double>(clock.stepTick);
+            sequencePhase=stepBase;
+            if(rises>0 && !finishedOnce) activeFrom=triggerOffset;
+            clockPhaseAtBlockStart=stepBase+clock.stepElapsed-static_cast<double>(activeFrom)*phaseIncrement;
+            clock.stepElapsed=(std::min)(0.999999,clock.stepElapsed+static_cast<double>(sampleCount-activeFrom)*phaseIncrement);
+        }
+        const bool onceBlockRunning=onceMode && clock.onceRunning;
+        const bool inRange=!onceMode || stepMode || (onceBlockRunning && oncePhaseActive(sequencePhase,onceLength));
+        const bool sequenceActive=sequenceEnabled && clockRunning && inRange && activeUntil>activeFrom;
+        if(onceBlockRunning && !stepMode && clock.freePhase>=onceLength) clock.onceRunning=false;
+        if(playedMode && !sourceHigh) clock.onceRunning=false;
+        float canonical=onceMode?0.5f:1.0f;
+        if(sequenceActive)
+            canonical=crusher::sequencer::evaluate(steps,sequencePhase,firstStep,lastStep,direction,
+                stepMode?0.0f:attack,stepMode?0.0f:release);
         auto& frame = frames[static_cast<size_t>(bank)];
         if (sequenceActive)
             for (size_t slot = 0; slot < bankRaw.sequencerTargets.size(); ++slot)
@@ -2520,19 +2592,19 @@ void CrusherAudioProcessor::processBlock(
                 float value = canonical;
                 const float phase = load(bankRaw.sequencerTargetPhase[slot]);
                 if (phase > 0.0f && phase < 1.0f)
-                    value = crusher::sequencer::evaluate(steps, crusher::sequencer::phaseWithTargetOffset(sequencePhase, onceLength, direction, phase), firstStep, lastStep, direction, attack, release);
+                    value = crusher::sequencer::evaluate(steps, crusher::sequencer::phaseWithTargetOffset(sequencePhase, onceLength, direction, phase), firstStep, lastStep, direction, stepMode?0.0f:attack, stepMode?0.0f:release);
                 destination = { value, load(bankRaw.sequencerTargetDepth[slot]), true, bipolar, unipolarNegative };
+                hardTargets[static_cast<size_t>(choice)] = hardStepModulation(destination, stepMode, attack, release);
             }
         // Display every bank at the final sample, like Gate, independently of
         // the block-rate modulation evaluation. Each bank retains its own clock.
-        const double displayPhase = clockPhaseAtBlockStart
-            + static_cast<double>(sampleCount - 1) * phaseIncrement;
-        displaySteps[static_cast<size_t>(bank)] = sequenceEnabled && (! onceMode || (onceBlockRunning
-            && crusher::sequencer::oncePhaseActive(displayPhase, onceLength)))
-            ? firstStep + crusher::sequencer::positionForPhase(displayPhase, onceLength, direction).current
-            : -1;
-        if (bank == 0)
-            gateClock = { gateEnabled, onceMode, onceBlockRunning, clockPhaseAtBlockStart, phaseIncrement, onceLength, firstStep, lastStep, direction };
+        const double displayPhase=stepMode?stepBase:clockPhaseAtBlockStart+static_cast<double>(sampleCount-1)*phaseIncrement;
+        const bool displayActive=sequenceEnabled && clockRunning && (!playedMode || sourceHigh)
+            && (!onceMode || stepMode || oncePhaseActive(displayPhase,onceLength));
+        displaySteps[static_cast<size_t>(bank)]=displayActive?firstStep+crusher::sequencer::positionForPhase(displayPhase,onceLength,direction).current:-1;
+        if(bank==0)
+            gateClock={gateEnabled,onceMode&&!stepMode,clockRunning,stepMode,clockPhaseAtBlockStart,phaseIncrement,stepBase,
+                onceLength,firstStep,lastStep,activeFrom,activeUntil,direction};
     }
     previousFrames = frames;
     for (size_t target = 1; target <= sequencerAnimatedNormalised.size(); ++target)
@@ -2541,37 +2613,109 @@ void CrusherAudioProcessor::processBlock(
         for (const auto& frame : frames) assigned = assigned || frame[target].assigned;
         if (!assigned) sequencerAnimatedNormalised[target - 1].store(-1.0f, std::memory_order_relaxed);
     }
-    const bool envelopeOn = applySequencerFrames(envEnabledTargetChoice, load(raw.envEnabled), frames) >= 0.5f;
-    if (envSequenced)
-        updateEnvelopeFollower(envelopeOn);
-    const auto sequenced = [this, &frames](int target, const std::atomic<float>* parameter)
-    { return envelopeModulatedValue(target, applySequencerFrames(target, load(parameter), frames)); };
+    const auto sequencedOnly = [this,&frames](int target,const std::atomic<float>* parameter) {return applySequencerFrames(target,load(parameter),frames,false);};
+    envAmounts.fill(0.0f);
+    envTriggerEdges.beginBlock();
+    const bool envOn=sequencedOnly(envEnabledTargetChoice,envControls[6])>=0.5f;
+    const bool external=sequencedOnly(envExternalTargetChoice,envControls[7])>=0.5f;
+    const bool sideAvailable=getBusCount(true)>1 && getChannelCountOfBus(true,1)>0;
+    envExternalAvailable.store(sideAvailable,std::memory_order_relaxed);
+    envExternalSelected.store(external,std::memory_order_relaxed);
+    const bool envActive=envOn && (!external || sideAvailable);
+    effectiveEnvelopeEnabled.store(envActive,std::memory_order_relaxed);
+    const float sens=sequencedOnly(envSensitivityTargetChoice,envControls[0]);
+    const float att=sequencedOnly(envAttackTargetChoice,envControls[1]);
+    const float rel=sequencedOnly(envReleaseTargetChoice,envControls[2]);
+    const float hp=sequencedOnly(envHPTargetChoice,envControls[3]);
+    const float lp=sequencedOnly(envLPTargetChoice,envControls[4]);
+    const float depth=sequencedOnly(envDepthTargetChoice,envControls[5])*0.01f;
+    if (envActive)
+    {
+        if (!envWasActive || external!=envLastExternal) { envDetector.reset(); envTriggerEdges.reset(); envDetectedPeak=0; envHistoryCounter=0; }
+        if (sens != envCoefficientSettings[0]) envGain = juce::Decibels::decibelsToGain(sens);
+        if (att != envCoefficientSettings[1]) envAttackCoefficient = crusher::envelope::timeCoefficient(att,currentSampleRate);
+        if (rel != envCoefficientSettings[2]) envReleaseCoefficient = crusher::envelope::timeCoefficient(rel,currentSampleRate);
+        if (hp != envCoefficientSettings[3]) envHPCoefficient = onePoleCoefficient(hp,currentSampleRate);
+        if (lp != envCoefficientSettings[4]) envLPCoefficient = onePoleCoefficient(lp,currentSampleRate);
+        envCoefficientSettings = { sens, att, rel, hp, lp };
+        const bool highPass = hp > 20, lowPass = lp < 20000;
+        const auto input=getBusBuffer(buffer,true,external?1:0);
+        const auto* inL=input.getReadPointer(0);
+        const auto* inR=input.getNumChannels()>1?input.getReadPointer(1):inL;
+        const unsigned graphPeriod=static_cast<unsigned>(juce::jmax(1.0,currentSampleRate/100.0));
+        for(int sample=0;sample<sampleCount;++sample)
+        {
+            float detected=0;
+            envBlockLevel=envDetector.step(inL[sample], inR[sample], envHPCoefficient, envLPCoefficient,
+                highPass, lowPass, envGain, envAttackCoefficient, envReleaseCoefficient, detected);
+            envTriggerEdges.observe(envBlockLevel);
+            envDetectedPeak=juce::jmax(envDetectedPeak,detected);
+            if (++envHistoryCounter>=graphPeriod)
+            {
+                envHistoryCounter=0;
+                const auto write=envHistoryWrite.load(std::memory_order_relaxed);
+                envHistory[write % envHistory.size()].store(crusher::envelope::pack(envDetectedPeak,envBlockLevel),std::memory_order_relaxed);
+                envHistoryWrite.store((write+1)%static_cast<unsigned>(envHistory.size()),std::memory_order_release);
+                envDetectedPeak=0;
+            }
+        }
+        std::array<bool,crusher::sequencer::targets.size()+1> envOwned {};
+        for (size_t slot=0;slot<raw.envTargets.size();++slot)
+        {
+            const int choice=targetForEnvelopeChoice(juce::roundToInt(load(raw.envTargets[slot])));
+            if (envelopeChoiceForTarget(choice)<=0 || load(envEnabledSlots[slot])<0.5f) continue;
+            const auto key=static_cast<size_t>(choice);
+            if (!envOwned[key]) { envOwned[key]=true; envAmounts[key]=depth*(2.0f*load(envDepths[slot])-1.0f); }
+        }
+    }
+    else
+    {
+        envBlockLevel=0;
+        envTriggerEdges.reset();
+        if (envWasActive)
+        {
+            envDetector.reset();
+            for (auto& cell:envHistory) cell.store(0,std::memory_order_relaxed);
+        }
+    }
+    envWasActive=envActive;
+    envLastExternal=external;
+
+    envelopeMeter.store(envBlockLevel,std::memory_order_relaxed);
+    const auto sequenced = [this,&frames](int target,const std::atomic<float>* parameter) {return applySequencerFrames(target,load(parameter),frames);};
+    const auto hard = [&hardTargets](int choice) noexcept
+    { return hardTargets[static_cast<size_t>(choice)]; };
     const bool distortionOn = sequenced(distortionEnabledTargetChoice, raw.distortionEnabled) >= 0.5f;
-    distortionEnabledValue.setTargetValue(distortionOn ? 1.0f : 0.0f);
-    driveValue.setTargetValue(juce::jlimit(
+    setModulatedTarget(distortionEnabledValue, distortionOn ? 1.0f : 0.0f, hard(distortionEnabledTargetChoice));
+    setModulatedTarget(driveValue, juce::jlimit(
         0.0f, 1.0f, sequenced(crusher::sequencer::driveTargetChoice,
-            raw.drive) * 0.01f));
-    mixValue.setTargetValue(juce::jlimit(
+            raw.drive) * 0.01f), hard(driveTargetChoice));
+    setModulatedTarget(mixValue, juce::jlimit(
         0.0f, 1.0f, sequenced(crusher::sequencer::mixTargetChoice,
-            raw.mix) * 0.01f));
-    distOutputGainValue.setTargetValue(juce::Decibels::decibelsToGain(
-        sequenced(crusher::sequencer::distOutputTargetChoice, raw.distOutput)));
-    outputGainValue.setTargetValue(juce::Decibels::decibelsToGain(
-        sequenced(crusher::sequencer::outputTargetChoice, raw.output)));
-    bypassValue.setTargetValue(sequenced(bypassTargetChoice, raw.bypass) >= 0.5f ? 1.0f : 0.0f);
+            raw.mix) * 0.01f), hard(mixTargetChoice));
+    setModulatedTarget(distOutputGainValue, juce::Decibels::decibelsToGain(
+        sequenced(crusher::sequencer::distOutputTargetChoice, raw.distOutput)), hard(distOutputTargetChoice));
+    setModulatedTarget(outputGainValue, juce::Decibels::decibelsToGain(
+        sequenced(crusher::sequencer::outputTargetChoice, raw.output)), hard(outputTargetChoice));
+    setModulatedTarget(bypassValue, sequenced(bypassTargetChoice, raw.bypass) >= 0.5f ? 1.0f : 0.0f, hard(bypassTargetChoice));
     mechRamp.setTarget(juce::jlimit(0.0f, 1.0f, sequenced(
         crusher::sequencer::mechTargetChoice, raw.mech) * 0.01f));
+    if (hard(mechTargetChoice)) mechRamp.snapToTarget();
     tubeRamp.setTarget(juce::jlimit(0.0f, 1.0f, sequenced(
         crusher::sequencer::tubeTargetChoice, raw.tube) * 0.01f));
+    if (hard(tubeTargetChoice)) tubeRamp.snapToTarget();
     filterCutoffRamp.setTarget(juce::jlimit(0.0f, 1.0f, sequenced(
         crusher::sequencer::filterCutoffTargetChoice,
         raw.filterCutoff) * 0.01f));
+    if (hard(filterCutoffTargetChoice)) filterCutoffRamp.snapToTarget();
     filterResonanceRamp.setTarget(juce::jlimit(0.0f, 1.0f, sequenced(
         crusher::sequencer::filterResonanceTargetChoice,
         raw.filterResonance) * 0.01f));
+    if (hard(filterResonanceTargetChoice)) filterResonanceRamp.snapToTarget();
     compAmountRamp.setTarget(juce::jlimit(0.0f, 1.0f, sequenced(
         crusher::sequencer::compAmountTargetChoice,
         raw.compAmount) * 0.01f) * hump::Compressor::kMaxAmount);
+    if (hard(compAmountTargetChoice)) compAmountRamp.snapToTarget();
     humpCompressor.setPhatMode(load(raw.compPhat) >= 0.5f);
     const bool filterOn = sequenced(filterEnabledTargetChoice, raw.filterEnabled) >= 0.5f;
     const bool compOn = sequenced(compEnabledTargetChoice, raw.compEnabled) >= 0.5f;
@@ -2656,458 +2800,458 @@ void CrusherAudioProcessor::processBlock(
             crusher::sequencer::ampBiasTargetChoice, raw.ampBias) * 0.01f);
         ampSimulator.setControls(ampControls);
     }
-    const auto updateDiodeControl = [diodeInUse](LinearSmoother& smoother,
-                                                  float target) noexcept
+    const auto updateDiodeControl = [diodeInUse, &hard](LinearSmoother& smoother,
+                                                  float target, int choice) noexcept
     {
-        if (diodeInUse) smoother.setTargetValue(target);
+        if (diodeInUse) setModulatedTarget(smoother, target, hard(choice));
         else smoother.setCurrentAndTargetValue(target);
     };
     updateDiodeControl(diodeInputHPValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::diodeInputHPTargetChoice, raw.diodeInputHP) * 0.01f));
+        sequenced(crusher::sequencer::diodeInputHPTargetChoice, raw.diodeInputHP) * 0.01f), diodeInputHPTargetChoice);
     updateDiodeControl(diodeEnvelopeValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::diodeEnvelopeTargetChoice, raw.diodeEnvelope) * 0.01f));
+        sequenced(crusher::sequencer::diodeEnvelopeTargetChoice, raw.diodeEnvelope) * 0.01f), diodeEnvelopeTargetChoice);
     updateDiodeControl(diodeShapeValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::diodeShapeTargetChoice, raw.diodeShape) * 0.01f));
+        sequenced(crusher::sequencer::diodeShapeTargetChoice, raw.diodeShape) * 0.01f), diodeShapeTargetChoice);
     updateDiodeControl(diodeOutputHPValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::diodeOutputHPTargetChoice, raw.diodeOutputHP) * 0.01f));
+        sequenced(crusher::sequencer::diodeOutputHPTargetChoice, raw.diodeOutputHP) * 0.01f), diodeOutputHPTargetChoice);
     updateDiodeControl(diodeOutputLPValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::diodeOutputLPTargetChoice, raw.diodeOutputLP) * 0.01f));
+        sequenced(crusher::sequencer::diodeOutputLPTargetChoice, raw.diodeOutputLP) * 0.01f), diodeOutputLPTargetChoice);
 
-    const auto updateCodecControl = [codecInUse](LinearSmoother& smoother,
-                                                 float target) noexcept
+    const auto updateCodecControl = [codecInUse, &hard](LinearSmoother& smoother,
+                                                 float target, int choice) noexcept
     {
-        if (codecInUse) smoother.setTargetValue(target);
+        if (codecInUse) setModulatedTarget(smoother, target, hard(choice));
         else smoother.setCurrentAndTargetValue(target);
     };
     updateCodecControl(codecModeValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::codecModeTargetChoice, raw.codecMode) * 0.01f));
+        sequenced(crusher::sequencer::codecModeTargetChoice, raw.codecMode) * 0.01f), codecModeTargetChoice);
     updateCodecControl(codecRateValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::codecRateTargetChoice, raw.codecRate) * 0.01f));
+        sequenced(crusher::sequencer::codecRateTargetChoice, raw.codecRate) * 0.01f), codecRateTargetChoice);
     updateCodecControl(codecBitsValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::codecBitsTargetChoice, raw.codecBits) * 0.01f));
+        sequenced(crusher::sequencer::codecBitsTargetChoice, raw.codecBits) * 0.01f), codecBitsTargetChoice);
     updateCodecControl(codecDamageValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::codecDamageTargetChoice, raw.codecDamage) * 0.01f));
+        sequenced(crusher::sequencer::codecDamageTargetChoice, raw.codecDamage) * 0.01f), codecDamageTargetChoice);
     updateCodecControl(codecToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::codecToneTargetChoice, raw.codecTone) * 0.01f));
+        sequenced(crusher::sequencer::codecToneTargetChoice, raw.codecTone) * 0.01f), codecToneTargetChoice);
 
-    const auto updateVocalControl = [vocalInUse](LinearSmoother& smoother,
-                                                 float target) noexcept
+    const auto updateVocalControl = [vocalInUse, &hard](LinearSmoother& smoother,
+                                                 float target, int choice) noexcept
     {
-        if (vocalInUse) smoother.setTargetValue(target);
+        if (vocalInUse) setModulatedTarget(smoother, target, hard(choice));
         else smoother.setCurrentAndTargetValue(target);
     };
     updateVocalControl(vocalCharacterValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::vocalCharacterTargetChoice, raw.vocalCharacter) * 0.01f));
+        sequenced(crusher::sequencer::vocalCharacterTargetChoice, raw.vocalCharacter) * 0.01f), vocalCharacterTargetChoice);
     updateVocalControl(vocalBodyValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::vocalBodyTargetChoice, raw.vocalBody) * 0.01f));
+        sequenced(crusher::sequencer::vocalBodyTargetChoice, raw.vocalBody) * 0.01f), vocalBodyTargetChoice);
     updateVocalControl(vocalPresenceValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::vocalPresenceTargetChoice, raw.vocalPresence) * 0.01f));
+        sequenced(crusher::sequencer::vocalPresenceTargetChoice, raw.vocalPresence) * 0.01f), vocalPresenceTargetChoice);
     updateVocalControl(vocalBiteValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::vocalBiteTargetChoice, raw.vocalBite) * 0.01f));
+        sequenced(crusher::sequencer::vocalBiteTargetChoice, raw.vocalBite) * 0.01f), vocalBiteTargetChoice);
     updateVocalControl(vocalSmoothValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::vocalSmoothTargetChoice, raw.vocalSmooth) * 0.01f));
+        sequenced(crusher::sequencer::vocalSmoothTargetChoice, raw.vocalSmooth) * 0.01f), vocalSmoothTargetChoice);
 
-    const auto updateCascadeControl = [cascadeInUse](LinearSmoother& smoother,
-                                                     float target)
+    const auto updateCascadeControl = [cascadeInUse, &hard](LinearSmoother& smoother,
+                                                     float target, int choice)
     {
-        if (cascadeInUse) smoother.setTargetValue(target);
+        if (cascadeInUse) setModulatedTarget(smoother, target, hard(choice));
         else smoother.setCurrentAndTargetValue(target);
     };
     updateCascadeControl(cascadeStagesValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::cascadeStagesTargetChoice, raw.cascadeStages) * 0.01f));
+        sequenced(crusher::sequencer::cascadeStagesTargetChoice, raw.cascadeStages) * 0.01f), cascadeStagesTargetChoice);
     updateCascadeControl(cascadeVariationValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::cascadeVariationTargetChoice, raw.cascadeVariation) * 0.01f));
+        sequenced(crusher::sequencer::cascadeVariationTargetChoice, raw.cascadeVariation) * 0.01f), cascadeVariationTargetChoice);
     updateCascadeControl(cascadeEmphasisValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::cascadeEmphasisTargetChoice, raw.cascadeEmphasis) * 0.01f));
+        sequenced(crusher::sequencer::cascadeEmphasisTargetChoice, raw.cascadeEmphasis) * 0.01f), cascadeEmphasisTargetChoice);
     updateCascadeControl(cascadeBiasValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::cascadeBiasTargetChoice, raw.cascadeBias) * 0.01f));
+        sequenced(crusher::sequencer::cascadeBiasTargetChoice, raw.cascadeBias) * 0.01f), cascadeBiasTargetChoice);
     updateCascadeControl(cascadePunchValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::cascadePunchTargetChoice, raw.cascadePunch) * 0.01f));
-    const auto updateSamplerControl = [samplerInUse](LinearSmoother& smoother,
-                                                     float target)
+        sequenced(crusher::sequencer::cascadePunchTargetChoice, raw.cascadePunch) * 0.01f), cascadePunchTargetChoice);
+    const auto updateSamplerControl = [samplerInUse, &hard](LinearSmoother& smoother,
+                                                     float target, int choice)
     {
-        if (samplerInUse) smoother.setTargetValue(target);
+        if (samplerInUse) setModulatedTarget(smoother, target, hard(choice));
         else smoother.setCurrentAndTargetValue(target);
     };
     updateSamplerControl(samplerModelValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::samplerModelTargetChoice, raw.samplerModel) * 0.01f));
+        sequenced(crusher::sequencer::samplerModelTargetChoice, raw.samplerModel) * 0.01f), samplerModelTargetChoice);
     updateSamplerControl(samplerRateValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::samplerRateTargetChoice, raw.samplerRate) * 0.01f));
+        sequenced(crusher::sequencer::samplerRateTargetChoice, raw.samplerRate) * 0.01f), samplerRateTargetChoice);
     updateSamplerControl(samplerBitsValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::samplerBitsTargetChoice, raw.samplerBits) * 0.01f));
+        sequenced(crusher::sequencer::samplerBitsTargetChoice, raw.samplerBits) * 0.01f), samplerBitsTargetChoice);
     updateSamplerControl(samplerColourValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::samplerColourTargetChoice, raw.samplerColour) * 0.01f));
+        sequenced(crusher::sequencer::samplerColourTargetChoice, raw.samplerColour) * 0.01f), samplerColourTargetChoice);
     updateSamplerControl(samplerPunchValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::samplerPunchTargetChoice, raw.samplerPunch) * 0.01f));
+        sequenced(crusher::sequencer::samplerPunchTargetChoice, raw.samplerPunch) * 0.01f), samplerPunchTargetChoice);
 
-    const auto updateNoiseControl = [noiseInUse](LinearSmoother& smoother, float target)
+    const auto updateNoiseControl = [noiseInUse, &hard](LinearSmoother& smoother, float target, int choice)
     {
-        if (noiseInUse) smoother.setTargetValue(target);
+        if (noiseInUse) setModulatedTarget(smoother, target, hard(choice));
         else smoother.setCurrentAndTargetValue(target);
     };
     updateNoiseControl(noiseAttackValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::noiseAttackTargetChoice, raw.noiseAttack) * 0.01f));
+        sequenced(crusher::sequencer::noiseAttackTargetChoice, raw.noiseAttack) * 0.01f), noiseAttackTargetChoice);
     updateNoiseControl(noiseReleaseValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::noiseReleaseTargetChoice, raw.noiseRelease) * 0.01f));
+        sequenced(crusher::sequencer::noiseReleaseTargetChoice, raw.noiseRelease) * 0.01f), noiseReleaseTargetChoice);
     updateNoiseControl(noiseDynamicsValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::noiseDynamicsTargetChoice, raw.noiseDynamics) * 0.01f));
+        sequenced(crusher::sequencer::noiseDynamicsTargetChoice, raw.noiseDynamics) * 0.01f), noiseDynamicsTargetChoice);
     updateNoiseControl(noiseToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::noiseToneTargetChoice, raw.noiseTone) * 0.01f));
+        sequenced(crusher::sequencer::noiseToneTargetChoice, raw.noiseTone) * 0.01f), noiseToneTargetChoice);
     updateNoiseControl(noiseWidthValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::noiseWidthTargetChoice, raw.noiseWidth) * 0.01f));
+        sequenced(crusher::sequencer::noiseWidthTargetChoice, raw.noiseWidth) * 0.01f), noiseWidthTargetChoice);
 
-    const auto updateLoFiControl = [loFiInUse](LinearSmoother& smoother,
-                                               float target) noexcept
+    const auto updateLoFiControl = [loFiInUse, &hard](LinearSmoother& smoother,
+                                               float target, int choice) noexcept
     {
-        if (loFiInUse) smoother.setTargetValue(target);
+        if (loFiInUse) setModulatedTarget(smoother, target, hard(choice));
         else smoother.setCurrentAndTargetValue(target);
     };
     updateLoFiControl(loFiRateValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::loFiRateTargetChoice, raw.loFiRate) * 0.01f));
+        sequenced(crusher::sequencer::loFiRateTargetChoice, raw.loFiRate) * 0.01f), loFiRateTargetChoice);
     updateLoFiControl(loFiBitsValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::loFiBitsTargetChoice, raw.loFiBits) * 0.01f));
+        sequenced(crusher::sequencer::loFiBitsTargetChoice, raw.loFiBits) * 0.01f), loFiBitsTargetChoice);
     updateLoFiControl(loFiClipValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::loFiClipTargetChoice, raw.loFiClip) * 0.01f));
+        sequenced(crusher::sequencer::loFiClipTargetChoice, raw.loFiClip) * 0.01f), loFiClipTargetChoice);
     updateLoFiControl(loFiRectifyValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::loFiRectifyTargetChoice, raw.loFiRectify) * 0.01f));
+        sequenced(crusher::sequencer::loFiRectifyTargetChoice, raw.loFiRectify) * 0.01f), loFiRectifyTargetChoice);
     updateLoFiControl(loFiNoiseValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::loFiNoiseTargetChoice, raw.loFiNoise) * 0.01f));
+        sequenced(crusher::sequencer::loFiNoiseTargetChoice, raw.loFiNoise) * 0.01f), loFiNoiseTargetChoice);
     updateLoFiControl(loFiPreAAValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::loFiPreAATargetChoice, raw.loFiPreAA) * 0.01f));
+        sequenced(crusher::sequencer::loFiPreAATargetChoice, raw.loFiPreAA) * 0.01f), loFiPreAATargetChoice);
     updateLoFiControl(loFiPostAAValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::loFiPostAATargetChoice, raw.loFiPostAA) * 0.01f));
+        sequenced(crusher::sequencer::loFiPostAATargetChoice, raw.loFiPostAA) * 0.01f), loFiPostAATargetChoice);
 
     // Do not perform Bumpy DSP or advance its smoothers for inactive models.
-    const auto updateBumpyControl = [bumpyInUse](LinearSmoother& smoother,
-                                                 float target) noexcept
+    const auto updateBumpyControl = [bumpyInUse, &hard](LinearSmoother& smoother,
+                                                 float target, int choice) noexcept
     {
         if (bumpyInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updateBumpyControl(bumpyRippleValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::bumpyRippleTargetChoice, raw.bumpyRipple) * 0.01f));
+        sequenced(crusher::sequencer::bumpyRippleTargetChoice, raw.bumpyRipple) * 0.01f), bumpyRippleTargetChoice);
     updateBumpyControl(bumpyRateValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::bumpyRateTargetChoice, raw.bumpyRate) * 0.01f));
+        sequenced(crusher::sequencer::bumpyRateTargetChoice, raw.bumpyRate) * 0.01f), bumpyRateTargetChoice);
     updateBumpyControl(bumpyContourValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::bumpyContourTargetChoice, raw.bumpyContour) * 0.01f));
+        sequenced(crusher::sequencer::bumpyContourTargetChoice, raw.bumpyContour) * 0.01f), bumpyContourTargetChoice);
     updateBumpyControl(bumpyBiasValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::bumpyBiasTargetChoice, raw.bumpyBias) * 0.01f));
+        sequenced(crusher::sequencer::bumpyBiasTargetChoice, raw.bumpyBias) * 0.01f), bumpyBiasTargetChoice);
     updateBumpyControl(bumpyToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::bumpyToneTargetChoice, raw.bumpyTone) * 0.01f));
+        sequenced(crusher::sequencer::bumpyToneTargetChoice, raw.bumpyTone) * 0.01f), bumpyToneTargetChoice);
     // Idle Comb controls snap to the current values without DSP processing.
-    const auto updateCombControl = [combInUse](LinearSmoother& smoother,
-                                               float target) noexcept
+    const auto updateCombControl = [combInUse, &hard](LinearSmoother& smoother,
+                                               float target, int choice) noexcept
     {
         if (combInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updateCombControl(combTimeValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::combTimeTargetChoice, raw.combTime) * 0.01f));
+        sequenced(crusher::sequencer::combTimeTargetChoice, raw.combTime) * 0.01f), combTimeTargetChoice);
     updateCombControl(combFeedbackValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::combFeedbackTargetChoice, raw.combFeedback) * 0.01f));
+        sequenced(crusher::sequencer::combFeedbackTargetChoice, raw.combFeedback) * 0.01f), combFeedbackTargetChoice);
     updateCombControl(combDampValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::combDampTargetChoice, raw.combDamp) * 0.01f));
+        sequenced(crusher::sequencer::combDampTargetChoice, raw.combDamp) * 0.01f), combDampTargetChoice);
     updateCombControl(combSpreadValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::combSpreadTargetChoice, raw.combSpread) * 0.01f));
+        sequenced(crusher::sequencer::combSpreadTargetChoice, raw.combSpread) * 0.01f), combSpreadTargetChoice);
     updateCombControl(combToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::combToneTargetChoice, raw.combTone) * 0.01f));
+        sequenced(crusher::sequencer::combToneTargetChoice, raw.combTone) * 0.01f), combToneTargetChoice);
     // Idle Crackle smoothers snap to target without running Crackle DSP.
-    const auto updateCrackleControl = [crackleInUse](LinearSmoother& smoother,
-                                                     float target) noexcept
+    const auto updateCrackleControl = [crackleInUse, &hard](LinearSmoother& smoother,
+                                                     float target, int choice) noexcept
     {
         if (crackleInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updateCrackleControl(crackleDensityValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::crackleDensityTargetChoice, raw.crackleDensity) * 0.01f));
+        sequenced(crusher::sequencer::crackleDensityTargetChoice, raw.crackleDensity) * 0.01f), crackleDensityTargetChoice);
     updateCrackleControl(crackleBurstValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::crackleBurstTargetChoice, raw.crackleBurst) * 0.01f));
+        sequenced(crusher::sequencer::crackleBurstTargetChoice, raw.crackleBurst) * 0.01f), crackleBurstTargetChoice);
     updateCrackleControl(crackleDecayValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::crackleDecayTargetChoice, raw.crackleDecay) * 0.01f));
+        sequenced(crusher::sequencer::crackleDecayTargetChoice, raw.crackleDecay) * 0.01f), crackleDecayTargetChoice);
     updateCrackleControl(crackleGritValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::crackleGritTargetChoice, raw.crackleGrit) * 0.01f));
+        sequenced(crusher::sequencer::crackleGritTargetChoice, raw.crackleGrit) * 0.01f), crackleGritTargetChoice);
     updateCrackleControl(crackleToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::crackleToneTargetChoice, raw.crackleTone) * 0.01f));
+        sequenced(crusher::sequencer::crackleToneTargetChoice, raw.crackleTone) * 0.01f), crackleToneTargetChoice);
     // Inactive Pixelated controls snap to their targets, without DSP or
     // per-sample smoother work. An outgoing model still runs during crossfade.
-    const auto updatePixelatedControl = [pixelatedInUse](LinearSmoother& smoother,
-                                                        float target) noexcept
+    const auto updatePixelatedControl = [pixelatedInUse, &hard](LinearSmoother& smoother,
+                                                        float target, int choice) noexcept
     {
         if (pixelatedInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updatePixelatedControl(pixelatedRateValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::pixelatedRateTargetChoice, raw.pixelatedRate) * 0.01f));
+        sequenced(crusher::sequencer::pixelatedRateTargetChoice, raw.pixelatedRate) * 0.01f), pixelatedRateTargetChoice);
     updatePixelatedControl(pixelatedBitsValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::pixelatedBitsTargetChoice, raw.pixelatedBits) * 0.01f));
+        sequenced(crusher::sequencer::pixelatedBitsTargetChoice, raw.pixelatedBits) * 0.01f), pixelatedBitsTargetChoice);
     updatePixelatedControl(pixelatedDitherValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::pixelatedDitherTargetChoice, raw.pixelatedDither) * 0.01f));
+        sequenced(crusher::sequencer::pixelatedDitherTargetChoice, raw.pixelatedDither) * 0.01f), pixelatedDitherTargetChoice);
     updatePixelatedControl(pixelatedJitterValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::pixelatedJitterTargetChoice, raw.pixelatedJitter) * 0.01f));
+        sequenced(crusher::sequencer::pixelatedJitterTargetChoice, raw.pixelatedJitter) * 0.01f), pixelatedJitterTargetChoice);
     updatePixelatedControl(pixelatedToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::pixelatedToneTargetChoice, raw.pixelatedTone) * 0.01f));
+        sequenced(crusher::sequencer::pixelatedToneTargetChoice, raw.pixelatedTone) * 0.01f), pixelatedToneTargetChoice);
 
     // Rectify: active or outgoing only, with all six sequencer targets.
-    const auto updateRectifyControl = [rectifyInUse](LinearSmoother& smoother,
-                                                      float target) noexcept
+    const auto updateRectifyControl = [rectifyInUse, &hard](LinearSmoother& smoother,
+                                                      float target, int choice) noexcept
     {
         if (rectifyInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updateRectifyControl(rectifyWaveValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::rectifyWaveTargetChoice, raw.rectifyWave) * 0.01f));
+        sequenced(crusher::sequencer::rectifyWaveTargetChoice, raw.rectifyWave) * 0.01f), rectifyWaveTargetChoice);
     updateRectifyControl(rectifyBiasValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::rectifyBiasTargetChoice, raw.rectifyBias) * 0.01f));
+        sequenced(crusher::sequencer::rectifyBiasTargetChoice, raw.rectifyBias) * 0.01f), rectifyBiasTargetChoice);
     updateRectifyControl(rectifyCurveValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::rectifyCurveTargetChoice, raw.rectifyCurve) * 0.01f));
+        sequenced(crusher::sequencer::rectifyCurveTargetChoice, raw.rectifyCurve) * 0.01f), rectifyCurveTargetChoice);
     updateRectifyControl(rectifyFoldValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::rectifyFoldTargetChoice, raw.rectifyFold) * 0.01f));
+        sequenced(crusher::sequencer::rectifyFoldTargetChoice, raw.rectifyFold) * 0.01f), rectifyFoldTargetChoice);
     updateRectifyControl(rectifyToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::rectifyToneTargetChoice, raw.rectifyTone) * 0.01f));
+        sequenced(crusher::sequencer::rectifyToneTargetChoice, raw.rectifyTone) * 0.01f), rectifyToneTargetChoice);
 
     // Soft Clip: inactive controls do not advance per sample.
-    const auto updateSoftClipControl = [softClipInUse](LinearSmoother& smoother,
-                                                      float target) noexcept
+    const auto updateSoftClipControl = [softClipInUse, &hard](LinearSmoother& smoother,
+                                                      float target, int choice) noexcept
     {
         if (softClipInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updateSoftClipControl(softClipThresholdValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::softClipThresholdTargetChoice, raw.softClipThreshold) * 0.01f));
+        sequenced(crusher::sequencer::softClipThresholdTargetChoice, raw.softClipThreshold) * 0.01f), softClipThresholdTargetChoice);
     updateSoftClipControl(softClipKneeValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::softClipKneeTargetChoice, raw.softClipKnee) * 0.01f));
+        sequenced(crusher::sequencer::softClipKneeTargetChoice, raw.softClipKnee) * 0.01f), softClipKneeTargetChoice);
     updateSoftClipControl(softClipBiasValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::softClipBiasTargetChoice, raw.softClipBias) * 0.01f));
+        sequenced(crusher::sequencer::softClipBiasTargetChoice, raw.softClipBias) * 0.01f), softClipBiasTargetChoice);
     updateSoftClipControl(softClipBodyValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::softClipBodyTargetChoice, raw.softClipBody) * 0.01f));
+        sequenced(crusher::sequencer::softClipBodyTargetChoice, raw.softClipBody) * 0.01f), softClipBodyTargetChoice);
     updateSoftClipControl(softClipToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::softClipToneTargetChoice, raw.softClipTone) * 0.01f));
+        sequenced(crusher::sequencer::softClipToneTargetChoice, raw.softClipTone) * 0.01f), softClipToneTargetChoice);
 
     // Tube: smoothing and DSP only for the active or outgoing Tube type.
-    const auto updateTubeControl = [tubeInUse](LinearSmoother& smoother,
-                                               float target) noexcept
+    const auto updateTubeControl = [tubeInUse, &hard](LinearSmoother& smoother,
+                                               float target, int choice) noexcept
     {
         if (tubeInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updateTubeControl(tubeBiasValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::tubeBiasTargetChoice, raw.tubeBias) * 0.01f));
+        sequenced(crusher::sequencer::tubeBiasTargetChoice, raw.tubeBias) * 0.01f), tubeBiasTargetChoice);
     updateTubeControl(tubeHeatValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::tubeHeatTargetChoice, raw.tubeHeat) * 0.01f));
+        sequenced(crusher::sequencer::tubeHeatTargetChoice, raw.tubeHeat) * 0.01f), tubeHeatTargetChoice);
     updateTubeControl(tubeSagValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::tubeSagTargetChoice, raw.tubeSag) * 0.01f));
+        sequenced(crusher::sequencer::tubeSagTargetChoice, raw.tubeSag) * 0.01f), tubeSagTargetChoice);
     updateTubeControl(tubeBodyValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::tubeBodyTargetChoice, raw.tubeBody) * 0.01f));
+        sequenced(crusher::sequencer::tubeBodyTargetChoice, raw.tubeBody) * 0.01f), tubeBodyTargetChoice);
     updateTubeControl(tubeToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::tubeToneTargetChoice, raw.tubeTone) * 0.01f));
+        sequenced(crusher::sequencer::tubeToneTargetChoice, raw.tubeTone) * 0.01f), tubeToneTargetChoice);
 
     // Stressed: inactive model controls snap to host values without audio processing.
-    const auto updateStressedControl = [stressedInUse](LinearSmoother& smoother,
-                                                    float target) noexcept
+    const auto updateStressedControl = [stressedInUse, &hard](LinearSmoother& smoother,
+                                                    float target, int choice) noexcept
     {
         if (stressedInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updateStressedControl(stressedPressValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::stressedPressTargetChoice, raw.stressedPress) * 0.01f));
+        sequenced(crusher::sequencer::stressedPressTargetChoice, raw.stressedPress) * 0.01f), stressedPressTargetChoice);
     updateStressedControl(stressedFoldValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::stressedFoldTargetChoice, raw.stressedFold) * 0.01f));
+        sequenced(crusher::sequencer::stressedFoldTargetChoice, raw.stressedFold) * 0.01f), stressedFoldTargetChoice);
     updateStressedControl(stressedTensionValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::stressedTensionTargetChoice, raw.stressedTension) * 0.01f));
+        sequenced(crusher::sequencer::stressedTensionTargetChoice, raw.stressedTension) * 0.01f), stressedTensionTargetChoice);
     updateStressedControl(stressedBiasValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::stressedBiasTargetChoice, raw.stressedBias) * 0.01f));
+        sequenced(crusher::sequencer::stressedBiasTargetChoice, raw.stressedBias) * 0.01f), stressedBiasTargetChoice);
     updateStressedControl(stressedToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::stressedToneTargetChoice, raw.stressedTone) * 0.01f));
+        sequenced(crusher::sequencer::stressedToneTargetChoice, raw.stressedTone) * 0.01f), stressedToneTargetChoice);
 
     // Saturation: no per-sample smoothing or DSP for inactive models.
-    const auto updateSaturationControl = [saturationInUse](LinearSmoother& smoother,
-                                                           float target) noexcept
+    const auto updateSaturationControl = [saturationInUse, &hard](LinearSmoother& smoother,
+                                                           float target, int choice) noexcept
     {
         if (saturationInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updateSaturationControl(saturationCurveValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::saturationCurveTargetChoice, raw.saturationCurve) * 0.01f));
+        sequenced(crusher::sequencer::saturationCurveTargetChoice, raw.saturationCurve) * 0.01f), saturationCurveTargetChoice);
     updateSaturationControl(saturationBiasValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::saturationBiasTargetChoice, raw.saturationBias) * 0.01f));
+        sequenced(crusher::sequencer::saturationBiasTargetChoice, raw.saturationBias) * 0.01f), saturationBiasTargetChoice);
     updateSaturationControl(saturationWarmValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::saturationWarmTargetChoice, raw.saturationWarm) * 0.01f));
+        sequenced(crusher::sequencer::saturationWarmTargetChoice, raw.saturationWarm) * 0.01f), saturationWarmTargetChoice);
     updateSaturationControl(saturationBodyValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::saturationBodyTargetChoice, raw.saturationBody) * 0.01f));
+        sequenced(crusher::sequencer::saturationBodyTargetChoice, raw.saturationBody) * 0.01f), saturationBodyTargetChoice);
     updateSaturationControl(saturationToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::saturationToneTargetChoice, raw.saturationTone) * 0.01f));
+        sequenced(crusher::sequencer::saturationToneTargetChoice, raw.saturationTone) * 0.01f), saturationToneTargetChoice);
 
     // Samurai: smoothers run only for the selected or fading-out model.
-    const auto updateSamuraiControl = [samuraiInUse](LinearSmoother& smoother,
-                                                     float target) noexcept
+    const auto updateSamuraiControl = [samuraiInUse, &hard](LinearSmoother& smoother,
+                                                     float target, int choice) noexcept
     {
         if (samuraiInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updateSamuraiControl(samuraiEdgeValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::samuraiEdgeTargetChoice, raw.samuraiEdge) * 0.01f));
+        sequenced(crusher::sequencer::samuraiEdgeTargetChoice, raw.samuraiEdge) * 0.01f), samuraiEdgeTargetChoice);
     updateSamuraiControl(samuraiGateValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::samuraiGateTargetChoice, raw.samuraiGate) * 0.01f));
+        sequenced(crusher::sequencer::samuraiGateTargetChoice, raw.samuraiGate) * 0.01f), samuraiGateTargetChoice);
     updateSamuraiControl(samuraiBladeValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::samuraiBladeTargetChoice, raw.samuraiBlade) * 0.01f));
+        sequenced(crusher::sequencer::samuraiBladeTargetChoice, raw.samuraiBlade) * 0.01f), samuraiBladeTargetChoice);
     updateSamuraiControl(samuraiRingValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::samuraiRingTargetChoice, raw.samuraiRing) * 0.01f));
+        sequenced(crusher::sequencer::samuraiRingTargetChoice, raw.samuraiRing) * 0.01f), samuraiRingTargetChoice);
     updateSamuraiControl(samuraiToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::samuraiToneTargetChoice, raw.samuraiTone) * 0.01f));
+        sequenced(crusher::sequencer::samuraiToneTargetChoice, raw.samuraiTone) * 0.01f), samuraiToneTargetChoice);
 
     // Razor smoothers advance only for the selected or outgoing model.
-    const auto updateRazorControl = [razorInUse](LinearSmoother& smoother,
-                                                float target) noexcept
+    const auto updateRazorControl = [razorInUse, &hard](LinearSmoother& smoother,
+                                                float target, int choice) noexcept
     {
         if (razorInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updateRazorControl(razorEdgeValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::razorEdgeTargetChoice, raw.razorEdge) * 0.01f));
+        sequenced(crusher::sequencer::razorEdgeTargetChoice, raw.razorEdge) * 0.01f), razorEdgeTargetChoice);
     updateRazorControl(razorFreqValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::razorFreqTargetChoice, raw.razorFreq) * 0.01f));
+        sequenced(crusher::sequencer::razorFreqTargetChoice, raw.razorFreq) * 0.01f), razorFreqTargetChoice);
     updateRazorControl(razorRingValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::razorRingTargetChoice, raw.razorRing) * 0.01f));
+        sequenced(crusher::sequencer::razorRingTargetChoice, raw.razorRing) * 0.01f), razorRingTargetChoice);
     updateRazorControl(razorBiteValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::razorBiteTargetChoice, raw.razorBite) * 0.01f));
+        sequenced(crusher::sequencer::razorBiteTargetChoice, raw.razorBite) * 0.01f), razorBiteTargetChoice);
     updateRazorControl(razorToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::razorToneTargetChoice, raw.razorTone) * 0.01f));
+        sequenced(crusher::sequencer::razorToneTargetChoice, raw.razorTone) * 0.01f), razorToneTargetChoice);
 
     // No Lightning smoother advancement while another model is selected.
-    const auto updateLightningControl = [lightningInUse](LinearSmoother& smoother,
-                                                        float target) noexcept
+    const auto updateLightningControl = [lightningInUse, &hard](LinearSmoother& smoother,
+                                                        float target, int choice) noexcept
     {
         if (lightningInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updateLightningControl(lightningSparkValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::lightningSparkTargetChoice, raw.lightningSpark) * 0.01f));
+        sequenced(crusher::sequencer::lightningSparkTargetChoice, raw.lightningSpark) * 0.01f), lightningSparkTargetChoice);
     updateLightningControl(lightningReactValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::lightningReactTargetChoice, raw.lightningReact) * 0.01f));
+        sequenced(crusher::sequencer::lightningReactTargetChoice, raw.lightningReact) * 0.01f), lightningReactTargetChoice);
     updateLightningControl(lightningClipValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::lightningClipTargetChoice, raw.lightningClip) * 0.01f));
+        sequenced(crusher::sequencer::lightningClipTargetChoice, raw.lightningClip) * 0.01f), lightningClipTargetChoice);
     updateLightningControl(lightningEdgeValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::lightningEdgeTargetChoice, raw.lightningEdge) * 0.01f));
+        sequenced(crusher::sequencer::lightningEdgeTargetChoice, raw.lightningEdge) * 0.01f), lightningEdgeTargetChoice);
     updateLightningControl(lightningToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::lightningToneTargetChoice, raw.lightningTone) * 0.01f));
+        sequenced(crusher::sequencer::lightningToneTargetChoice, raw.lightningTone) * 0.01f), lightningToneTargetChoice);
     // Inactive Fresh gets no per-sample DSP or smoother work.
-    const auto updateFreshControl = [freshInUse](LinearSmoother& smoother,
-                                                 float target) noexcept
+    const auto updateFreshControl = [freshInUse, &hard](LinearSmoother& smoother,
+                                                 float target, int choice) noexcept
     {
         if (freshInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updateFreshControl(freshFrequencyValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::freshFrequencyTargetChoice, raw.freshFrequency) * 0.01f));
+        sequenced(crusher::sequencer::freshFrequencyTargetChoice, raw.freshFrequency) * 0.01f), freshFrequencyTargetChoice);
     updateFreshControl(freshExciteValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::freshExciteTargetChoice, raw.freshExcite) * 0.01f));
+        sequenced(crusher::sequencer::freshExciteTargetChoice, raw.freshExcite) * 0.01f), freshExciteTargetChoice);
     updateFreshControl(freshAirValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::freshAirTargetChoice, raw.freshAir) * 0.01f));
+        sequenced(crusher::sequencer::freshAirTargetChoice, raw.freshAir) * 0.01f), freshAirTargetChoice);
     updateFreshControl(freshSaturationValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::freshSaturationTargetChoice, raw.freshSaturation) * 0.01f));
+        sequenced(crusher::sequencer::freshSaturationTargetChoice, raw.freshSaturation) * 0.01f), freshSaturationTargetChoice);
     updateFreshControl(freshToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::freshToneTargetChoice, raw.freshTone) * 0.01f));
+        sequenced(crusher::sequencer::freshToneTargetChoice, raw.freshTone) * 0.01f), freshToneTargetChoice);
     // Inactive Fuzz is never processed and its smoothers remain idle.
-    const auto updateFuzzControl = [fuzzInUse](LinearSmoother& smoother,
-                                               float target) noexcept
+    const auto updateFuzzControl = [fuzzInUse, &hard](LinearSmoother& smoother,
+                                               float target, int choice) noexcept
     {
         if (fuzzInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updateFuzzControl(fuzzGateValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::fuzzGateTargetChoice, raw.fuzzGate) * 0.01f));
+        sequenced(crusher::sequencer::fuzzGateTargetChoice, raw.fuzzGate) * 0.01f), fuzzGateTargetChoice);
     updateFuzzControl(fuzzBiasValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::fuzzBiasTargetChoice, raw.fuzzBias) * 0.01f));
+        sequenced(crusher::sequencer::fuzzBiasTargetChoice, raw.fuzzBias) * 0.01f), fuzzBiasTargetChoice);
     updateFuzzControl(fuzzClipValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::fuzzClipTargetChoice, raw.fuzzClip) * 0.01f));
+        sequenced(crusher::sequencer::fuzzClipTargetChoice, raw.fuzzClip) * 0.01f), fuzzClipTargetChoice);
     updateFuzzControl(fuzzBodyValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::fuzzBodyTargetChoice, raw.fuzzBody) * 0.01f));
+        sequenced(crusher::sequencer::fuzzBodyTargetChoice, raw.fuzzBody) * 0.01f), fuzzBodyTargetChoice);
     updateFuzzControl(fuzzToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::fuzzToneTargetChoice, raw.fuzzTone) * 0.01f));
+        sequenced(crusher::sequencer::fuzzToneTargetChoice, raw.fuzzTone) * 0.01f), fuzzToneTargetChoice);
     // Hump extensions are idle when another distortion model is selected.
-    const auto updateHumpControl = [humpInUse](LinearSmoother& smoother,
-                                              float target) noexcept
+    const auto updateHumpControl = [humpInUse, &hard](LinearSmoother& smoother,
+                                              float target, int choice) noexcept
     {
         if (humpInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updateHumpControl(humpBodyValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::humpBodyTargetChoice, raw.humpBody) * 0.01f));
+        sequenced(crusher::sequencer::humpBodyTargetChoice, raw.humpBody) * 0.01f), humpBodyTargetChoice);
     updateHumpControl(humpBiasValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::humpBiasTargetChoice, raw.humpBias) * 0.01f));
+        sequenced(crusher::sequencer::humpBiasTargetChoice, raw.humpBias) * 0.01f), humpBiasTargetChoice);
     updateHumpControl(humpFoldValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::humpFoldTargetChoice, raw.humpFold) * 0.01f));
+        sequenced(crusher::sequencer::humpFoldTargetChoice, raw.humpFold) * 0.01f), humpFoldTargetChoice);
     updateHumpControl(humpToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::humpToneTargetChoice, raw.humpTone) * 0.01f));
+        sequenced(crusher::sequencer::humpToneTargetChoice, raw.humpTone) * 0.01f), humpToneTargetChoice);
     // Inactive Hard Clip smoothers track their targets but do not run per sample.
-    const auto updateHardClipControl = [hardClipInUse](LinearSmoother& smoother,
-                                                       float target) noexcept
+    const auto updateHardClipControl = [hardClipInUse, &hard](LinearSmoother& smoother,
+                                                       float target, int choice) noexcept
     {
         if (hardClipInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updateHardClipControl(hardClipThresholdValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::hardClipThresholdTargetChoice, raw.hardClipThreshold) * 0.01f));
+        sequenced(crusher::sequencer::hardClipThresholdTargetChoice, raw.hardClipThreshold) * 0.01f), hardClipThresholdTargetChoice);
     updateHardClipControl(hardClipBiasValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::hardClipBiasTargetChoice, raw.hardClipBias) * 0.01f));
+        sequenced(crusher::sequencer::hardClipBiasTargetChoice, raw.hardClipBias) * 0.01f), hardClipBiasTargetChoice);
     updateHardClipControl(hardClipKneeValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::hardClipKneeTargetChoice, raw.hardClipKnee) * 0.01f));
+        sequenced(crusher::sequencer::hardClipKneeTargetChoice, raw.hardClipKnee) * 0.01f), hardClipKneeTargetChoice);
     updateHardClipControl(hardClipFoldValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::hardClipFoldTargetChoice, raw.hardClipFold) * 0.01f));
+        sequenced(crusher::sequencer::hardClipFoldTargetChoice, raw.hardClipFold) * 0.01f), hardClipFoldTargetChoice);
     updateHardClipControl(hardClipToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::hardClipToneTargetChoice, raw.hardClipTone) * 0.01f));
+        sequenced(crusher::sequencer::hardClipToneTargetChoice, raw.hardClipTone) * 0.01f), hardClipToneTargetChoice);
     // Idle Asym controls track parameter/modulation updates without
     // running any Asym DSP; on selection their smoothed values are ready.
-    const auto updateAsymControl = [asymInUse](LinearSmoother& smoother,
-                                               float target) noexcept
+    const auto updateAsymControl = [asymInUse, &hard](LinearSmoother& smoother,
+                                               float target, int choice) noexcept
     {
         if (asymInUse)
-            smoother.setTargetValue(target);
+            setModulatedTarget(smoother, target, hard(choice));
         else
             smoother.setCurrentAndTargetValue(target);
     };
     updateAsymControl(asymBiasValue, juce::jlimit(-1.0f, 1.0f,
-        sequenced(crusher::sequencer::asymBiasTargetChoice, raw.asymBias) * 0.01f));
+        sequenced(crusher::sequencer::asymBiasTargetChoice, raw.asymBias) * 0.01f), asymBiasTargetChoice);
     updateAsymControl(asymSkewValue, juce::jlimit(-1.0f, 1.0f,
-        sequenced(crusher::sequencer::asymSkewTargetChoice, raw.asymSkew) * 0.01f));
+        sequenced(crusher::sequencer::asymSkewTargetChoice, raw.asymSkew) * 0.01f), asymSkewTargetChoice);
     updateAsymControl(asymShapeValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::asymShapeTargetChoice, raw.asymShape) * 0.01f));
+        sequenced(crusher::sequencer::asymShapeTargetChoice, raw.asymShape) * 0.01f), asymShapeTargetChoice);
     updateAsymControl(asymToneValue, juce::jlimit(0.0f, 1.0f,
-        sequenced(crusher::sequencer::asymToneTargetChoice, raw.asymTone) * 0.01f));
-    graphicEQEnabledValue.setTargetValue(
-        sequenced(eqEnabledTargetChoice, raw.eqEnabled) >= 0.5f ? 1.0f : 0.0f);
+        sequenced(crusher::sequencer::asymToneTargetChoice, raw.asymTone) * 0.01f), asymToneTargetChoice);
+    setModulatedTarget(graphicEQEnabledValue, 
+        sequenced(eqEnabledTargetChoice, raw.eqEnabled) >= 0.5f ? 1.0f : 0.0f, hard(eqEnabledTargetChoice));
     const bool monoDistInput = load(raw.distMode) >= 0.5f;
     const int eqMode = juce::jlimit(0, 2, juce::roundToInt(load(raw.eqMode)));
     std::array<crusher::eq::Band, crusher::eq::bandCount> eqBands {};
@@ -3127,7 +3271,11 @@ void CrusherAudioProcessor::processBlock(
         b.shape = juce::jlimit(0, 5,
             juce::roundToInt(load(raw.eqShape[static_cast<size_t>(band)])));
     }
-    graphicEQ.update(eqBands);
+    std::array<bool, crusher::eq::bandCount> hardEQ {};
+    for (int band = 0; band < crusher::eq::bandCount; ++band)
+        hardEQ[static_cast<size_t>(band)] = hard(crusher::sequencer::eqHorizontalTargetChoice(band))
+            || hard(crusher::sequencer::eqVerticalTargetChoice(band));
+    graphicEQ.update(eqBands, hardEQ);
 
 
     std::array<crusher::sequencer::GateStepMode,
@@ -3145,15 +3293,15 @@ void CrusherAudioProcessor::processBlock(
         raw.sequencerGateLongLength));
     const bool gateProcessing = gateEnabled || !sequencerGateEnvelopes.open();
     const double gateAttack = gateProcessing ? crusher::sequencer::gateSmoothingCoefficient(
-        juce::jlimit(1.0f, 100.0f, sequenced(crusher::sequencer::sequencerGateAttackTargetChoice,
+        juce::jlimit(0.0f, 100.0f, sequenced(crusher::sequencer::sequencerGateAttackTargetChoice,
             raw.sequencerGateAttack)), currentSampleRate) : 0.0f;
     const double gateRelease = gateProcessing ? crusher::sequencer::gateSmoothingCoefficient(
-        juce::jlimit(1.0f, 100.0f, sequenced(crusher::sequencer::sequencerGateReleaseTargetChoice,
+        juce::jlimit(0.0f, 100.0f, sequenced(crusher::sequencer::sequencerGateReleaseTargetChoice,
             raw.sequencerGateRelease)), currentSampleRate) : 0.0f;
     int gateActiveStep = -1;
 
-    auto* left = buffer.getWritePointer(0);
-    auto* right = activeChannels > 1 ? buffer.getWritePointer(1) : nullptr;
+    auto* left = mainOutput.getWritePointer(0);
+    auto* right = activeChannels > 1 ? mainOutput.getWritePointer(1) : nullptr;
 
     // Fixed 64-frame chunks avoid heap allocations on the audio thread and
     // preserve Hump Crusher's filter/compressor processing cadence.
@@ -3197,14 +3345,13 @@ void CrusherAudioProcessor::processBlock(
             if (gateEnabled)
             {
                 gateActiveStep = -1;
-                if (gateClock.enabled && (! gateClock.once || (gateClock.running
-                    && crusher::sequencer::oncePhaseActive(gateClock.phase
-                        + static_cast<double>(sample) * gateClock.increment, gateClock.length))))
+                const double rawPhase=gateClock.phase+static_cast<double>(sample)*gateClock.increment;
+                const double gatePhase=gateClock.stepped?juce::jlimit(gateClock.stepBase,gateClock.stepBase+0.999999,rawPhase):rawPhase;
+                if(gateClock.enabled && gateClock.running && sample>=gateClock.from && sample<gateClock.until
+                    && (!gateClock.once || crusher::sequencer::oncePhaseActive(gatePhase,gateClock.length)))
                 {
-                    const auto position = crusher::sequencer::positionForPhase(
-                        gateClock.phase
-                            + static_cast<double>(sample) * gateClock.increment,
-                        gateClock.last - gateClock.first + 1, gateClock.direction);
+                    const auto position=crusher::sequencer::positionForPhase(gatePhase,
+                        gateClock.last-gateClock.first+1,gateClock.direction);
                     gateActiveStep = gateClock.first + position.current;
                     gateTarget = crusher::sequencer::gateStepTarget(
                         gateSteps[static_cast<size_t>(gateActiveStep)],
@@ -3665,6 +3812,7 @@ void CrusherAudioProcessor::getStateInformation(juce::MemoryBlock& destination)
     auto state = parameters.copyState();
     state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
     state.setProperty("editorZoomPercent", getEditorZoomPercent(), nullptr);
+    if(const int lower=getEditorLowerPanelState();lower>=0) state.setProperty("editorLowerPanelState",lower,nullptr);
     writeMidiMappingsToState(state);
     if (const auto xml = state.createXml())
         copyXmlToBinary(*xml, destination);
@@ -3676,11 +3824,14 @@ void CrusherAudioProcessor::setStateInformation(const void* data, int size)
     if (xml == nullptr || ! xml->hasTagName("CrusherParameters"))
         return;
     auto state = juce::ValueTree::fromXml(*xml);
+    const int lowerPanel=static_cast<int>(state.getProperty("editorLowerPanelState",-1));
+    state.removeProperty("editorLowerPanelState",nullptr);
     if (completeCompatibleState(state, true).failed())
         return;
     if (!validateSequencerTargetState(state)) return;
     const juce::ScopedLock lock(midiStateLock);
     restoreMidiMappingsFromState(state);
+    setEditorLowerPanelState(lowerPanel);
     setEditorZoomPercent(static_cast<int>(state.getProperty("editorZoomPercent", getEditorZoomPercent())));
     state.removeProperty("editorZoomPercent", nullptr);
     setSavedParameterState(state);

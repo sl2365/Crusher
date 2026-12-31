@@ -106,6 +106,7 @@ private:
         }
         bool dragHandleOnly = false;
         bool dragHandleRight = false;
+        bool fixedCaptionWidth = false;
         void setTargetAppearance(bool assigned, juce::Colour accent);
         void refreshThemeColour();
         void paint(juce::Graphics&) override;
@@ -127,7 +128,6 @@ private:
     class SequencerPanel;
     class MidiLearnOverlay;
     class EQGraph;
-    class EnvMeter;
     class FilterShapeButton final : public juce::Button
     {
     public:
@@ -325,10 +325,6 @@ private:
     Dial* asymToneDial = nullptr;
     Dial* filterCutoffDial = nullptr;
     Dial* filterResonanceDial = nullptr;
-    Dial* envSensitivityDial = nullptr;
-    Dial* envAttackDial = nullptr;
-    Dial* envReleaseDial = nullptr;
-    Dial* envDepthDial = nullptr;
     Dial* compAmountDial = nullptr;
     Dial* mixDial = nullptr;
     Dial* distOutputDial = nullptr;
@@ -348,13 +344,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>
         eqModeAttachment;
     std::unique_ptr<EQGraph> eqGraph;
-    std::unique_ptr<EnvMeter> envMeter;
-    juce::ToggleButton envOnButton;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> envOnAttachment;
-    juce::Label envAssignmentLabel;
     juce::ToggleButton eqViewButton { "EQ" };
-    juce::ToggleButton envViewButton { "ENV" };
-    bool envViewActive = false;
     SteppedComboBox filterShapeBox; // APVTS bridge; icons are the visible selectors
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>
         filterShapeAttachment;
@@ -461,6 +451,8 @@ private:
     void updatePresetNavigationDisplay();
     void updateEditorResizeLimits();
     void setSequencerOpen(bool);
+    void storeLowerPanelState();
+    void restoreLowerPanelView();
     juce::Rectangle<float> renderedLogoBounds() const;
     void showZoomMenu();
     void setZoomPercent(int);
@@ -511,6 +503,8 @@ private:
     int lastSectionDimmingMask = -1;
     bool favouritesViewSelected = false;
     bool sequencerOpen = false;
+    bool envelopeViewSelected = false;
+    int selectedSequencerBank = 0;
     bool previousPresetKeyDown = false;
     bool nextPresetKeyDown = false;
     int selectedPresetBrowserColumn = 0;

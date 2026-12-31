@@ -149,6 +149,7 @@ class Biquad
 {
 public:
     void setTarget(Coefficients value) noexcept { target = value; }
+    void snapToTarget() noexcept { current = target; }
     float process(float x) noexcept
     {
         // Smoothed coefficients prevent abrupt GUI-automation steps.
@@ -188,7 +189,8 @@ public:
         update(bands);
         reset();
     }
-    void update(const std::array<Band, bandCount>& requested) noexcept
+    void update(const std::array<Band, bandCount>& requested,
+                const std::array<bool, bandCount>& hard = {}) noexcept
     {
         bool changed = ! hasBands;
         if (! changed)
@@ -200,22 +202,32 @@ public:
                     || a.q != b.q || a.shape != b.shape)
                     changed = true;
             }
-        if (! changed)
-            return;
-        bands = requested;
-        hasBands = true;
-        for (int i = 0; i < bandCount; ++i)
+        if (changed)
         {
-            const auto front = makeCoefficients(bands[static_cast<size_t>(i)],
-                                                 sampleRate, false);
-            const auto inverse = makeCoefficients(bands[static_cast<size_t>(i)],
-                                                   sampleRate, true);
-            for (int ch = 0; ch < 2; ++ch)
+            bands = requested;
+            hasBands = true;
+            for (int i = 0; i < bandCount; ++i)
             {
-                preFilters[static_cast<size_t>(ch)][static_cast<size_t>(i)].setTarget(front);
-                postFilters[static_cast<size_t>(ch)][static_cast<size_t>(i)].setTarget(inverse);
+                const auto front = makeCoefficients(bands[static_cast<size_t>(i)],
+                                                     sampleRate, false);
+                const auto inverse = makeCoefficients(bands[static_cast<size_t>(i)],
+                                                       sampleRate, true);
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    preFilters[static_cast<size_t>(ch)][static_cast<size_t>(i)].setTarget(front);
+                    postFilters[static_cast<size_t>(ch)][static_cast<size_t>(i)].setTarget(inverse);
+                }
             }
         }
+        // Preserve filter histories; only bypass the coefficient glide when
+        // a hard-step sequencer target owns this band's frequency or gain.
+        for (int i = 0; i < bandCount; ++i)
+            if (hard[static_cast<size_t>(i)])
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    preFilters[static_cast<size_t>(ch)][static_cast<size_t>(i)].snapToTarget();
+                    postFilters[static_cast<size_t>(ch)][static_cast<size_t>(i)].snapToTarget();
+                }
     }
     float processPre(float sample, int channel) noexcept
     {

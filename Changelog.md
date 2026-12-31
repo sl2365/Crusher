@@ -1,5 +1,27 @@
 # Crusher Changelog
 
+## v1.54.1 — Template v0.1.91 envelope follower (2026-12-31)
+
+- Replace the old EQ/ENV view with the shared ENV page in the sequencer panel, keeping the seven-band EQ visible. The independent ENV power LED, INT/EXT switch, SENS, ATT, REL, detector HP/LP, bipolar DEPTH, live 1.28-second input/envelope graph and ENV TARGETS list follow the Template.
+- Add optional mono/stereo external sidechain detection, 16 independent bipolar-depth envelope slots with enable controls, drag/drop, animated parameter readouts, MIDI Learn and themeable detector/trace colours. Env Played and Env Step use the shared detector and hysteresis without needing a target.
+- Preserve Crusher's effect DSP, effect parameter IDs, existing sequencer choices 1–174 and old ENV choices 1–154; append the new ENV control sequencer destinations and five power destinations for ENV. Old preset and DAW files fill missing parameters from factory defaults and retain old actual values. Attack/release ranges and detector response now match the Template, so normalized automation and existing ENV sounds may respond differently. Legacy ENV timing targets remain loadable; new ENV targets are limited to effects to prevent feedback.
+- Lower panel open/view/bank state is stored in the DAW instance, not presets. Theme remains global; missing theme colours default on loading. Existing README and user artwork are not included in the update.
+- Standalone C++17/UBSan checks: 923,949 existing Gate/clock/hard-step regression cases and 2,409,776 detector/target mapping cases passed. Full Windows JUCE build, visual and audio host verification remain outstanding.
+
+## v1.54.0 — Template v0.1.91 direction modes and hard-step modulation (2026-12-31)
+
+- Separate Direction Mode (Env Played, Env Step, Normal, Played, Step) from traversal (Bounce, Forward, Once, Random, Reverse) on all three banks, using the exact Template trigger clock, shared MIDI phrase tracker, dropdown order, sizing, attachment and CC mapping. Chords advance only once; triggered modes use host tempo; Gate shares the independent bank-one clock. Preserve legacy direction indices and migrate old Played states to Forward + Played.
+- Use Crusher's existing ENV detector for triggered modes, with the shared 50%/45% hysteresis and previous-block edge summary. An enabled ENV follower needs no assigned destination to drive these modes; retain existing ENV target catalogue, detector controls, processing order and feedback policy.
+- Apply the shared hard-step policy to all generic parameter ramps: master and FX power, contextual distortion controls, MIX/OUT, existing Hump ramps and per-band EQ coefficient glide. Preserve engine-specific transitions, manual smoothing, nonzero continuous sequencer shape and stored values. Modulation remains host-block rate.
+- GT ATT and GT REL now independently reach 0 ms (0–100 ms, default 2 ms). Copy the exact Template Gate envelope implementation for instantaneous zero edges and unchanged nonzero response; retain existing routing and actual-value state compatibility. Normalised Gate automation/CC positions can map to slightly different times.
+- Copy the shared unclipped LED/radio halo helper; preserve hit areas and theme colours. Retain existing preset completion, bipolar centre detents, mirrored switch thresholds, draggable power targets, Bypass polarity and circular Link button.
+- Standalone C++17/UBSan checks passed 920,925 Gate, hard-target, trigger and EQ cases, plus extracted processor clock tests across all modes/traversals/banks, preset completion/migration and 72,540 switch cases. Windows JUCE compilation, audio and visual host verification remain outstanding.
+
+## v1.53.6 — Circular sequencer Link button (2026-12-30)
+
+- Match Template v0.1.86: the existing 18×18 px Start/End Link uses a circular themed button with an inset horizontal chain glyph. Its detached centre stroke appears only while linked. All three banks use the same artwork, circular hit testing and MIDI Learn outlines. Preserve parameter IDs, timing, layout, link behaviour and DSP.
+- Standalone C++17/UBSan tests with stand-in JUCE interfaces passed 1,374 circular hit and paint cases across all three banks; exact Template helper source comparison passed. Windows JUCE build and rendered GUI remain unverified.
+
 ## v1.53.5 — Bypass sequencer polarity (2026-12-30)
 
 - Make the sequenced top-bar Bypass/Power button follow the same visible on/off polarity as the effect power LEDs. At sufficient target depth, sequence magnitudes of 50% or above engage processing and light Power; lower magnitudes bypass processing. All three sequencer polarity modes follow the same rule.

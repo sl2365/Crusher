@@ -75,7 +75,7 @@ struct TargetInfo
     TargetResponse response = TargetResponse::automatic;
 };
 
-inline constexpr std::array<TargetInfo, 174> targets
+inline constexpr std::array<TargetInfo, 181> targets
 {{
     { "distOutput", "Dist Output" },
     { "mix", "Dry / Wet" },
@@ -251,7 +251,9 @@ inline constexpr std::array<TargetInfo, 174> targets
     { "compEnabled", "Comp On" },
     { "eqEnabled", "EQ On" },
     { "envEnabled", "Env On" },
-    { "bypass", "Bypass" }
+    { "bypass", "Bypass" },
+    { "envSensitivity", "ENV Sens" }, { "envAttack", "ENV Attack" }, { "envRelease", "ENV Release" },
+    { "envHP", "ENV HP" }, { "envLP", "ENV LP" }, { "envDepth", "ENV Depth" }, { "envExternal", "ENV Source" }
 }};
 
 inline constexpr int distOutputTargetChoice = 1;
@@ -424,24 +426,39 @@ inline constexpr int compEnabledTargetChoice = 171;
 inline constexpr int eqEnabledTargetChoice = 172;
 inline constexpr int envEnabledTargetChoice = 173;
 inline constexpr int bypassTargetChoice = 174;
-static_assert(bypassTargetChoice == static_cast<int>(targets.size()));
+inline constexpr int envSensitivityTargetChoice=175, envAttackTargetChoice=176, envReleaseTargetChoice=177,
+    envHPTargetChoice=178, envLPTargetChoice=179, envDepthTargetChoice=180, envExternalTargetChoice=181;
+static_assert(envExternalTargetChoice == static_cast<int>(targets.size()));
+inline constexpr int envBank = 3;
+inline juce::String envTargetId(int slot) { return "envTarget" + juce::String(slot + 1); }
+inline juce::String envTargetDepthId(int slot) { return envTargetId(slot) + "_depth"; }
+inline juce::String envTargetEnabledId(int slot) { return envTargetId(slot) + "_enabled"; }
 // ENV has its own historic catalogue (1..149). Append only Noise, so new
 // SEQ bank and Gate target IDs remain independent and existing ENV values
 // do not change meaning.
-inline constexpr int envelopeTargetCount = originalTargetCount + 5;
+inline constexpr int envelopeTargetCount = originalTargetCount + 5 + 5;
 inline constexpr int envelopeChoiceForTarget(int choice) noexcept
 {
     if (choice > 0 && choice <= originalTargetCount) return choice;
     if (choice >= noiseAttackTargetChoice && choice <= noiseWidthTargetChoice)
         return originalTargetCount + choice - noiseAttackTargetChoice + 1;
+    if (choice >= distortionEnabledTargetChoice && choice <= bypassTargetChoice && choice != envEnabledTargetChoice)
+        return originalTargetCount + 6 + choice - distortionEnabledTargetChoice - (choice > envEnabledTargetChoice ? 1 : 0);
     return 0;
 }
 inline constexpr int targetForEnvelopeChoice(int choice) noexcept
 {
     if (choice > 0 && choice <= originalTargetCount) return choice;
-    if (choice > originalTargetCount && choice <= envelopeTargetCount)
+    if (choice > originalTargetCount && choice <= originalTargetCount+5)
         return noiseAttackTargetChoice + choice - originalTargetCount - 1;
+    if (choice > originalTargetCount+5 && choice <= envelopeTargetCount)
+    { const int t=distortionEnabledTargetChoice+choice-originalTargetCount-6; return t>=envEnabledTargetChoice?t+1:t; }
     return 0;
+}
+inline constexpr bool isEnvelopeDestination(int choice) noexcept
+{
+    // New destinations are effects only; old timing assignments remain readable.
+    return envelopeChoiceForTarget(choice)>0 && !(choice>=sequencerAttackTargetChoice && choice<=sequencerGateLongTargetChoice);
 }
 inline constexpr int bankControlChoice(int baseChoice, int bank) noexcept
 {
@@ -485,8 +502,10 @@ inline GateStepMode gateStepModeFromChoice(float choice) noexcept
 // and tail. Keep both states across interrupted pulses and routing changes.
 inline double gateSmoothingCoefficient(float milliseconds, double sampleRate) noexcept
 {
-    const double seconds = 0.001 * std::clamp(static_cast<double>(milliseconds), 1.0, 100.0);
-    return -std::expm1(-1.0 / (seconds * std::max(1.0, sampleRate)));
+    // Zero is a true hard edge, not a short ramp. Avoid division by zero.
+    if (milliseconds <= 0.0f) return 1.0;
+    const double seconds = 0.001 * std::clamp(static_cast<double>(milliseconds), 0.0, 100.0);
+    return -std::expm1(-1.0 / (seconds * (std::max)(1.0, sampleRate)));
 }
 
 class GateEnvelope
@@ -500,6 +519,14 @@ public:
         const double end = static_cast<double>(target);
         if (stage == end && gain == end)
             return target;
+        // Bypass both stages on an instantaneous opening/closing edge,
+        // even when the previous pulse was interrupted mid-envelope.
+        if ((attack >= 1.0 && (end > stage || end > gain))
+            || (release >= 1.0 && (end < stage || end < gain)))
+        {
+            stage = gain = end;
+            return target;
+        }
         stage += (end - stage) * (end > stage ? attack : release);
         // Choose the second stage's time by its own direction: when the
         // target reverses, it can finish its current motion before turning.
@@ -515,7 +542,7 @@ private:
 };
 
 // Independent envelopes at the three existing insertion points. A mode change
-// releases the outgoing route to unity instead of abruptly disconnecting it.
+// returns the outgoing route to unity using GT ATT (instantaneous at 0 ms).
 class GateRouteEnvelopes
 {
 public:
@@ -621,6 +648,23 @@ struct ModulationSample
     bool assigned = false, bipolar = false, negative = false;
 };
 using ModulationFrame = std::array<ModulationSample, targets.size() + 1>;
+// The owning active target requests hard steps only at nonzero target depth,
+// with no sequencer attack/release, or when the Step mode holds exact steps.
+inline bool hardStepModulation(const ModulationSample& sample, bool stepMode,
+                               float attack, float release) noexcept
+{
+    return sample.assigned && sample.depth > 0.0f
+        && (stepMode || (attack <= 0.000001f && release <= 0.000001f));
+}
+
+// Keep the normal automation ramp for every other destination. Use this on
+// generic parameter ramps, not product-specific engine/transport transitions.
+template <typename Smoother, typename Value>
+inline void setModulatedTarget(Smoother& smoother, Value value, bool immediate) noexcept
+{
+    if (immediate) smoother.setCurrentAndTargetValue(value);
+    else smoother.setTargetValue(value);
+}
 inline float modulatedNormalised(float base, const ModulationSample& sample) noexcept
 {
     const float canonical = applyTargetDepth(sample.canonical, sample.bipolar, sample.depth);
